@@ -1,0 +1,247 @@
+# FinManager
+
+A self-hosted, privacy-first **personal finance command center**. Track
+spending, credit cards, investments, T-bills, CPF and net worth, all in one
+place on your own server. Single user, single container, SQLite. Runs 24/7 on a
+home server and installs as an app on your phone.
+
+Built for Singapore defaults (SGD, DBS/UOB/OCBC alerts, CPF, SGS T-bills) but
+works with any base currency.
+
+![Command Center](docs/screenshots/dashboard.png)
+
+> Design rationale, screen specs and UX decisions: **[docs/DESIGN.md](docs/DESIGN.md)**
+
+---
+
+## Contents
+
+- [Features](#features)
+- [Quick start (Docker)](#quick-start-docker--recommended-for-247)
+- [Everyday use](#everyday-use)
+  - [Coming from Money Manager](#coming-from-money-manager)
+  - [Credit cards & billing cycles](#credit-cards--billing-cycles)
+  - [T-bills & fixed deposits](#t-bills--fixed-deposits)
+  - [CPF contributions](#cpf-contributions)
+  - [Investments & broker imports](#investments--broker-imports)
+  - [Bank alert emails](#bank-alert-emails)
+- [Running without Docker](#running-without-docker) · [Development](#development)
+- [Security](#exposing-it-safely) · [Backups](#backups) · [Configuration](#configuration) · [Limitations](#notes--limitations)
+
+---
+
+## Features
+
+| | |
+|---|---|
+| **Command Center** | Net worth, liquid cash, invested, savings rate; net-worth trajectory; month-to-date cash flow; allocation; action inbox; a **Coming up** strip for card bills due and T-bills / deposits maturing. |
+| **Cash flow** | Searchable **ledger** (default); a "where it went" spending pie that filters the ledger; a **calendar** of spend per day; **Monthly** and **Yearly** views with income-vs-spending bars, spending stacked by category, per-period pie breakdowns vs your average, and period tables. No budgets to maintain. |
+| **Portfolio** | Invested capital = what you **deposited into each investment app**. Value, profit and return per app and overall; profit split into unrealised, realised, dividends, T-bill/deposit interest and FX/fees. A **performance calendar** (daily / monthly / yearly P&L, time-weighted). Multi-broker, multi-currency holdings with live prices + FX (Yahoo Finance, no API key). |
+| **T-bills & deposits** | SGS T-bills (face value + cut-off yield → cost) and fixed deposits. Interest accrues daily into net worth, matures automatically, and rollovers reuse the payout. |
+| **Net Worth & Accounts** | Accounts by type, one-click reconciliation, daily snapshots, month-end table. **Credit cards** each have their own billing cycle with statement balance, amount due, due date, cycle spend and a one-tap *Pay*. |
+| **CPF** | Contributions credited automatically on the 18th for last month's salary, worked out from your take-home pay (or a fixed amount). |
+| **Imports** | **Money Manager** Excel export, **IBKR / Moomoo** statements (trades with fees, dividends, deposits), bank CSV / PDF statements, and bank alert **emails** (IMAP or webhook). Every file import has a preview, mapping, de-duplication and one-click undo. |
+| **Everywhere** | Quick add (`N`), command palette (`⌘K`), privacy blur (`H`), dark/light themes, installable PWA with offline read-only cache, optional **local AI analyst** (Ollama, nothing leaves your server). |
+
+<p>
+  <img src="docs/screenshots/cashflow-monthly.png" width="49%" alt="Monthly cash flow" />
+  <img src="docs/screenshots/portfolio.png" width="49%" alt="Portfolio" />
+</p>
+<p>
+  <img src="docs/screenshots/networth.png" width="72%" alt="Net worth and credit cards" />
+  <img src="docs/screenshots/mobile.png" width="24%" alt="Mobile" />
+</p>
+
+*(Screenshots use the built-in demo data.)*
+
+---
+
+## Quick start (Docker — recommended for 24/7)
+
+```bash
+git clone https://github.com/Raj-kumar-13/FinManager.git finmanager && cd finmanager
+cp .env.example .env            # set BASE_CURRENCY etc.
+docker compose up -d --build    # → http://<server-ip>:8080
+```
+
+Open the URL, create a password, then pick **Start fresh** or **Explore with
+demo data** (you can erase the demo later in *Settings → Data*). The database
+lives in `./data/finmanager.db`. Schema upgrades run automatically on start.
+
+On your phone, open the URL and use **Add to Home Screen** to install it as an app.
+
+Optional profiles:
+
+```bash
+# Local AI (analyst drawer, odd-format emails, PDF statements)
+docker compose --profile ai up -d
+docker exec finmanager-ollama ollama pull llama3.1:8b
+#   …and set OLLAMA_URL=http://ollama:11434 in .env, then `docker compose up -d`
+
+# Automatic HTTPS with Caddy (set DOMAIN=… and COOKIE_SECURE=true in .env)
+docker compose --profile https up -d
+```
+
+To update: `git pull && docker compose up -d --build`.
+
+---
+
+## Everyday use
+
+### Coming from Money Manager
+
+You can switch over completely, or keep logging in Money Manager on your phone
+and import into FinManager every month or so.
+
+1. In Money Manager: **Settings → Backup → Export data to Excel**, and send the
+   file to your computer.
+2. In FinManager: **Inbox & Imports → Import files → Money Manager**, then drop the file.
+3. Check the preview, which shows the date range, counts and duplicates. Then
+   map each Money Manager account to a FinManager account (or *Create new*) and
+   each category (or *Create*). Your choices are suggested from names.
+4. **Import.** Transfers between accounts are paired, and subcategories are kept
+   in the note. Rows you already imported are skipped, so overlapping exports are safe.
+   **Recent imports → Undo** reverses a whole import.
+
+Afterwards, use **Reconcile** on each account once (Net Worth page) so the
+balances match your bank.
+
+### Credit cards & billing cycles
+
+Add each card as a **Credit card** account and set its **statement day**,
+**payment due day** and (optionally) **limit**. Each card then shows:
+
+- **Statement balance**, what's **still due** after payments, and *Due in N days* / *Paid* / *Overdue*.
+- **This cycle so far**, plus when the current statement closes.
+- Spend per statement for the last 6 statements, and how much of your limit you're using.
+- **Pay** opens a transfer from your bank, pre-filled with the amount due.
+
+Purchases count as spending on the day you make them. Paying the bill is a
+transfer, so it never counts twice. Bills due soon appear on the Command Center.
+
+### T-bills & fixed deposits
+
+**Portfolio → T-bills & deposits → Add**:
+
+- **T-bill**: enter the **face value** and **cut-off yield** and the cost is
+  worked out for you (`face ÷ (1 + yield × days/365)`). The 6-month / 1-year tenor buttons set the maturity date.
+- **Fixed deposit**: enter the **amount placed** and **rate**; the maturity value is computed.
+- Any figure can be overridden with what your bank actually charged.
+
+Each one lives in a *T-bills & deposits* account (e.g. "SGS T-bills"). Interest
+accrues daily into your net worth. On the maturity date the interest is booked
+as income and the payout stays in the account. A new T-bill is paid from that
+cash first, so **rolling over doesn't count as new money**, and only top-ups do.
+Early redemption is supported.
+
+### CPF contributions
+
+**Settings → CPF contributions → Credit CPF automatically.** Just record your
+take-home salary under the **Salary** category as usual. On the **18th** of the
+next month (configurable), FinManager credits your CPF account with that
+month's contribution:
+
+- **From take-home salary** (default): 37% of gross wages (20% employee + 17%
+  employer, age 55 and below), capped at the monthly Ordinary Wage ceiling
+  ($8,000 from 2026). Gross is worked back from your take-home.
+- **Fixed amount**: use this if you're over 55 or it doesn't match your CPF statement.
+
+Bonuses (additional wages) aren't included. Contributions only grow net worth
+unless you tick *count as income*.
+
+### Investments & broker imports
+
+- **Deposits** into a broker (Quick add → Transfer, or *Deposit* on the Portfolio
+  page) are your invested capital. Profit = value − deposits.
+- **Trades**: log buys/sells/dividends with Quick add → Trade. No need to type fees.
+- **Fees** come from importing your broker statement (**Inbox & Imports → Import
+  files → Broker**). It fills in fees on trades you typed by hand. Alternatively,
+  **Reconcile** the app's cash balance and the difference is booked as fees.
+  - **IBKR**: *Performance & Reports → Statements → Activity statement → CSV*
+    (or a Flex Query CSV). Trades, fees, dividends, withholding tax, deposits and interest.
+  - **Moomoo**: export order history (CSV) from the desktop app. Formats vary
+    between versions; the preview shows exactly what was detected.
+- Prices and FX refresh automatically. The performance history is rebuilt from
+  market data when you log or import past trades.
+
+### Bank alert emails
+
+- **IMAP polling**: set `IMAP_*` in `.env` (for Gmail, use an app password and
+  ideally a dedicated label). Only senders in your parsing rules are read, and
+  nothing is changed on the mail server.
+- **Webhook**: set `INGEST_TOKEN` and `POST /api/ingest/email` with
+  `Authorization: Bearer <token>` and `{"from","subject","text"}` (n8n, Google
+  Apps Script, mail filters, …).
+
+Starter rules for **DBS/POSB, UOB and OCBC** card alerts are pre-loaded. Paste a
+real alert into *Inbox → Rules & sources → Test with a real email* to check
+them. Parsed transactions go to a review queue, or are auto-approved when
+confidence is high.
+
+---
+
+## Running without Docker
+
+```bash
+npm ci
+npm run build
+cp .env.example .env
+npm start                       # → http://localhost:8080
+```
+
+A hardened systemd unit is in `deploy/finmanager.service`.
+
+## Development
+
+```bash
+npm install
+npm run dev        # API on :8080 (tsx watch) + Vite on :5173 with proxy
+npm run seed       # load demo data into an empty DB
+npm test           # vitest: parsing, ledger, cards, T-bills, CPF, importers
+npx tsc -b         # typecheck client + server
+```
+
+Layout: `server/` (Hono API, SQLite migrations in `db.ts`, services in
+`server/services/`), `src/` (React app: `pages/`, `components/`, `lib/`).
+
+## Exposing it safely
+
+This app holds your financial data. In order of preference:
+
+1. **Don't expose it publicly.** Use [Tailscale](https://tailscale.com) or
+   WireGuard and open it over your private network (the PWA works fine).
+2. **Cloudflare Tunnel**, or the bundled **Caddy** profile for HTTPS, with
+   `COOKIE_SECURE=true`.
+
+Built-in protections:
+- scrypt-hashed password, and HTTP-only `SameSite=Lax` session cookies.
+- Login throttling, a same-origin check on writes, request size limits, and a strict CSP.
+- Sign-out clears the device's offline cache.
+
+## Backups
+
+- *Settings → Data → Download full backup* (consistent SQLite snapshot).
+- `deploy/backup.sh` for nightly cron backups with retention.
+- *Erase all data* always writes a `pre-reset-*.db` backup first.
+- `./data/` is git-ignored, so your data never ends up in the repository.
+
+## Configuration
+
+See [`.env.example`](.env.example). Key settings:
+- `BASE_CURRENCY`: all totals are converted into it.
+- `PRICE_REFRESH_MINUTES`
+- `OLLAMA_URL` / `OLLAMA_MODEL`, `IMAP_*`, `INGEST_TOKEN`
+- `COOKIE_SECURE`, and `TRUST_PROXY` (only behind a reverse proxy).
+
+## Notes & limitations
+
+- Amounts are stored as integer minor units; 0- or 3-decimal currencies (JPY, KWD) aren't specially handled yet.
+- Aggregates convert foreign-currency transactions at the **current** FX rate.
+- Prices come from Yahoo Finance's public chart endpoint. If it changes or rate-limits, set manual prices or swap the provider in `server/services/prices.ts`.
+- CPF maths covers ordinary wages for ages 55 and below; use a fixed amount otherwise.
+- Money Manager and Moomoo export formats aren't documented publicly. If an import misreads a file, please open an issue with an anonymised sample.
+
+## Tech
+
+React 19 · Vite 8 · Tailwind CSS 4 · TanStack Query · Recharts · Radix UI ·
+cmdk · Hono · better-sqlite3 · Zod · SheetJS · imapflow · unpdf · vite-plugin-pwa.

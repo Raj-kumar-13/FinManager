@@ -1,0 +1,124 @@
+import { CalendarClock, CircleAlert, CircleCheck, CreditCard, Pencil } from "lucide-react";
+import type { CardSummary } from "@/lib/api";
+import { useUI } from "@/lib/store";
+import { money, pct, shortDate } from "@/lib/format";
+import { Badge, Button, Card, Money, cx } from "./ui";
+
+const ordinal = (n: number) => `${n}${n % 10 === 1 && n !== 11 ? "st" : n % 10 === 2 && n !== 12 ? "nd" : n % 10 === 3 && n !== 13 ? "rd" : "th"}`;
+
+export function dueText(c: Extract<CardSummary, { configured: true }>) {
+  const s = c.lastStatement;
+  if (s.status === "nothing") return "No balance on last statement";
+  if (s.status === "paid") return `Paid · statement ${shortDate(s.closed)}`;
+  if (s.status === "overdue") return `Overdue since ${shortDate(s.dueDate)}`;
+  return s.daysToDue === 0 ? "Due today" : `Due in ${s.daysToDue} day${s.daysToDue === 1 ? "" : "s"} · ${shortDate(s.dueDate)}`;
+}
+
+export function CreditCardTile({ c, onEdit, action }: { c: CardSummary; onEdit: () => void; action?: React.ReactNode }) {
+  const { openQuickAdd } = useUI();
+  const head = (
+    <div className="flex items-start gap-3">
+      <span className="grid size-9 shrink-0 place-items-center rounded-xl text-white" style={{ background: c.color ?? "var(--surface-3)" }}>
+        <CreditCard className="size-4" />
+      </span>
+      <button onClick={onEdit} className="min-w-0 flex-1 text-left" title="Edit card">
+        <div className="truncate text-sm font-semibold">{c.name}</div>
+        <div className="truncate text-xs text-subtle">
+          {c.institution ? `${c.institution} · ` : ""}
+          {c.configured ? `Statement ${ordinal(c.statementDay)} · due ${ordinal(c.dueDay)}` : "Billing cycle not set"}
+        </div>
+      </button>
+      {action ?? (
+        <Button size="icon" variant="ghost" className="size-8" onClick={onEdit} aria-label="Edit card">
+          <Pencil className="size-3.5" />
+        </Button>
+      )}
+    </div>
+  );
+
+  if (!c.configured)
+    return (
+      <Card className="flex flex-col p-4">
+        {head}
+        <div className="mt-4">
+          <Money cents={c.owed} className={cx("text-xl font-semibold", c.owed > 0 && "text-neg-fg")} />
+          <div className="text-[11px] text-subtle">currently owed</div>
+        </div>
+        <Button size="sm" variant="secondary" className="mt-4 self-start" onClick={onEdit}>
+          <CalendarClock className="size-3.5" /> Set statement & due day
+        </Button>
+      </Card>
+    );
+
+  const s = c.lastStatement;
+  const cyc = c.currentCycle;
+  const tone = s.status === "overdue" ? "neg" : s.status === "due" ? (s.daysToDue <= 5 ? "warn" : "accent") : "pos";
+  const max = Math.max(...c.history.map((h) => h.spent), 1);
+  return (
+    <Card className="flex flex-col p-4">
+      {head}
+
+      <div className="mt-4 grid grid-cols-2 gap-3">
+        <div>
+          <div className="text-[11px] font-medium text-subtle">Statement balance</div>
+          <Money cents={s.status === "due" || s.status === "overdue" ? s.due : s.balance} className="mt-0.5 block text-xl font-semibold tracking-tight" />
+          <Badge tone={tone} className="mt-1">
+            {s.status === "paid" || s.status === "nothing" ? <CircleCheck className="size-3" /> : s.status === "overdue" ? <CircleAlert className="size-3" /> : <CalendarClock className="size-3" />}
+            {dueText(c)}
+          </Badge>
+        </div>
+        <div>
+          <div className="text-[11px] font-medium text-subtle">This cycle so far</div>
+          <Money cents={cyc.spent} className="mt-0.5 block text-xl font-semibold tracking-tight" />
+          <div className="mt-1 text-[11px] text-subtle">
+            {shortDate(cyc.from)} → {shortDate(cyc.closes)} · closes in {cyc.daysLeft}d
+          </div>
+        </div>
+      </div>
+
+      {/* Spend per statement: last 6 closed + the open cycle (lighter). */}
+      <div className="mt-4">
+        <div className="flex h-14 items-end gap-1" role="img" aria-label="Spending per statement">
+          {c.history.map((h) => (
+            <div key={h.closes} className="group relative flex h-full flex-1 flex-col justify-end">
+              <div className={cx("w-full rounded-t-[3px]", h.open ? "bg-accent/35" : "bg-accent/80")} style={{ height: `${Math.max(3, (h.spent / max) * 100)}%` }} />
+              <div className="pointer-events-none absolute bottom-full left-1/2 z-10 mb-1 hidden -translate-x-1/2 rounded-md border border-border bg-surface px-2 py-1 text-[11px] whitespace-nowrap shadow-lg group-hover:block">
+                {h.open ? "Open cycle" : `Statement ${shortDate(h.closes)}`}: <b data-private>{money(h.spent)}</b>
+              </div>
+            </div>
+          ))}
+        </div>
+        <div className="mt-1 flex justify-between text-[10px] text-subtle">
+          <span>{shortDate(c.history[0].closes)}</span>
+          <span>spend per statement</span>
+          <span>now</span>
+        </div>
+      </div>
+
+      {c.creditLimit > 0 && (
+        <div className="mt-3">
+          <div className="flex justify-between text-[11px] text-subtle">
+            <span>
+              <span data-private>{money(c.owed, { decimals: 0 })}</span> of <span data-private>{money(c.creditLimit, { decimals: 0 })}</span> limit
+            </span>
+            <span className="num">{pct(c.utilization)}</span>
+          </div>
+          <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-surface-3">
+            <div className={cx("h-full rounded-full", (c.utilization ?? 0) > 0.7 ? "bg-neg" : (c.utilization ?? 0) > 0.3 ? "bg-warn" : "bg-pos")} style={{ width: `${Math.min(100, (c.utilization ?? 0) * 100)}%` }} />
+          </div>
+        </div>
+      )}
+
+      <div className="mt-4 flex items-center gap-2 border-t border-border pt-3">
+        <span className="min-w-0 flex-1 truncate text-[11px] text-subtle">
+          {cyc.top.length ? `Top: ${cyc.top.map((t) => t.name ?? "Uncategorized").join(", ")}` : `${cyc.count} transactions this cycle`}
+        </span>
+        {(s.status === "due" || s.status === "overdue") && (
+          <Button size="sm" variant="primary" onClick={() => openQuickAdd({ tab: "transfer", toAccountId: c.id, amount: s.due, note: `${c.name} payment` })}>
+            Pay {money(s.due, { decimals: 0 })}
+          </Button>
+        )}
+      </div>
+    </Card>
+  );
+}

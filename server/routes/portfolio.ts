@@ -1,0 +1,276 @@
+import { Hono } from "hono";
+import { z } from "zod";
+import { db, getSetting } from "../db.js";
+import { config } from "../config.js";
+import { accountValues, computeHoldings, fxRates, securitiesMap, toBase } from "../services/ledger.js";
+import { rebuildHistoryFromMarket, scheduleRebuild } from "../services/history.js";
+import { lookupSecurity, refreshPrices } from "../services/prices.js";
+import { HttpError } from "../services/inbox.js";
+import { takeSnapshot } from "../services/snapshots.js";
+import { body, idParam, zCurrency, zDate } from "./util.js";
+
+export const portfolio = new Hono();
+
+
+const ASSET_CLASSES = ["equity", "etf", "bond", "reit", "crypto", "commodity", "cash", "other"] as const;
+
+portfolio.get("/portfolio", (c) => {
+  const fx = fxRates();
+  const secs = securitiesMap();
+  const accounts = new Map(
+    (db.prepare("SELECT id, name, institution, currency FROM accounts").all() as { id: number; name: string; institution: string; currency: string }[]).map((a) => [a.id, a]),
+  );
+  const all = computeHoldings();
+  let value = 0,
+    cost = 0,
+    day = 0,
+    realized = 0,
+    dividends = 0;
+  const holdings = all
+    .filter((h) => h.quantity > 0)
+    .map((h) => {
+      const s = secs.get(h.symbol);
+      const cur = s?.currency ?? config.baseCurrency;
+      const price = s?.price ?? h.avgCost;
+      const valueBase = toBase(Math.round(h.quantity * price * 100), cur, fx);
+      const costBase = toBase(Math.round(h.costBasis * 100), cur, fx);
+      const dayChangeBase = s?.prev_close ? toBase(Math.round(h.quantity * (price - s.prev_close) * 100), cur, fx) : 0;
+      value += valueBase;
+      cost += costBase;
+      day += dayChangeBase;
+      const acct = accounts.get(h.accountId);
+      return {
+        accountId: h.accountId,
+        accountName: acct?.name ?? "?",
+        institution: acct?.institution ?? "",
+        symbol: h.symbol,
+        name: s?.name ?? h.symbol,
+        assetClass: s?.asset_class ?? "equity",
+        region: s?.region ?? "",
+        sector: s?.sector ?? "",
+        currency: cur,
+        quantity: h.quantity,
+        avgCost: h.avgCost,
+        price,
+        prevClose: s?.prev_close ?? null,
+        priceAt: s?.price_at ?? null,
+        manualPrice: !!s?.manual_price,
+        valueBase,
+        costBase,
+        plBase: valueBase - costBase,
+        plPct: costBase ? (valueBase - costBase) / costBase : 0,
+        dayChangeBase,
+        dividendsBase: toBase(Math.round(h.dividends * 100), cur, fx),
+        realizedBase: toBase(Math.round(h.realized * 100), cur, fx),
+        weight: 0,
+      };
+    });
+  for (const h of all) {
+    const cur = secs.get(h.symbol)?.currency ?? config.baseCurrency;
+    realized += toBase(Math.round(h.realized * 100), cur, fx);
+    dividends += toBase(Math.round(h.dividends * 100), cur, fx);
+  }
+  for (const h of holdings) h.weight = value ? h.valueBase / value : 0;
+  holdings.sort((a, b) => b.valueBase - a.valueBase);
+
+  const history = db.prepare("SELECT date, value, cost FROM portfolio_snapshots ORDER BY date").all();
+
+  // Per investment app: what went in vs what it's worth now.
+  const holdingsAgg = new Map<number, { unrealized: number; realized: number; dividends: number }>();
+  for (const h of all) {
+    const cur = secs.get(h.symbol)?.currency ?? config.baseCurrency;
+    const s = secs.get(h.symbol);
+    const agg = holdingsAgg.get(h.accountId) ?? { unrealized: 0, realized: 0, dividends: 0 };
+    if (h.quantity > 0) agg.unrealized += toBase(Math.round(h.quantity * (s?.price ?? h.avgCost) * 100), cur, fx) - toBase(Math.round(h.costBasis * 100), cur, fx);
+    agg.realized += toBase(Math.round(h.realized * 100), cur, fx);
+    agg.dividends += toBase(Math.round(h.dividends * 100), cur, fx);
+    holdingsAgg.set(h.accountId, agg);
+  }
+  // T-bills / deposits: money locked in active placements counts as "holdings", leftovers as cash.
+  const placed = new Map(
+    (db.prepare("SELECT account_id, SUM(principal) p FROM placements WHERE status = 'active' GROUP BY account_id").all() as { account_id: number; p: number }[]).map((r) => [r.account_id, r.p]),
+  );
+  const apps = accountValues()
+    .filter((a) => a.isInvestment)
+    .map((a) => {
+      const fixed = a.type === "fixed_income";
+      const profit = a.valueBase - a.netDeposits;
+      const g = { ...(holdingsAgg.get(a.id) ?? { unrealized: 0, realized: 0, dividends: 0 }), interest: fixed ? profit : 0 };
+      const holdingsValue = fixed ? toBase((placed.get(a.id) ?? 0) + a.accrued, a.currency, fx) : a.holdingsValue;
+      return {
+        accountId: a.id,
+        name: a.name,
+        institution: a.institution,
+        currency: a.currency,
+        color: a.color,
+        deposits: a.netDeposits,
+        kind: fixed ? ("fixed_income" as const) : ("brokerage" as const),
+        cash: a.valueBase - holdingsValue,
+        holdings: holdingsValue,
+        value: a.valueBase,
+        profit,
+        profitPct: a.netDeposits > 0 ? profit / a.netDeposits : null,
+        ...g,
+        other: profit - g.unrealized - g.realized - g.dividends - g.interest,
+      };
+    });
+  const totals = apps.reduce(
+    (t, a) => ({ deposits: t.deposits + a.deposits, cash: t.cash + a.cash, value: t.value + a.value, profit: t.profit + a.profit, unrealized: t.unrealized + a.unrealized, realized: t.realized + a.realized, dividends: t.dividends + a.dividends, interest: t.interest + a.interest, other: t.other + a.other }),
+    { deposits: 0, cash: 0, value: 0, profit: 0, unrealized: 0, realized: 0, dividends: 0, interest: 0, other: 0 },
+  );
+  return c.json({
+    apps,
+    totals: { ...totals, profitPct: totals.deposits > 0 ? totals.profit / totals.deposits : null },
+    baseCurrency: config.baseCurrency,
+    fx,
+    pricesUpdatedAt: getSetting<string | null>("pricesUpdatedAt", null),
+    lastRefresh: getSetting("lastPriceRefresh", null),
+    summary: { value, cost, pl: value - cost, plPct: cost ? (value - cost) / cost : 0, dayChange: day, dayChangePct: value - day ? day / (value - day) : 0, realized, dividends },
+    holdings,
+    history,
+  });
+});
+
+portfolio.get("/trades", (c) => {
+  const symbol = c.req.query("symbol");
+  const accountId = c.req.query("accountId");
+  const rows = db
+    .prepare(
+      `SELECT t.*, a.name account_name, s.currency FROM trades t JOIN accounts a ON a.id = t.account_id JOIN securities s ON s.symbol = t.symbol
+       WHERE (@symbol IS NULL OR t.symbol = @symbol) AND (@acc IS NULL OR t.account_id = @acc) ORDER BY t.date DESC, t.id DESC LIMIT 500`,
+    )
+    .all({ symbol: symbol ?? null, acc: accountId ? Number(accountId) : null });
+  return c.json(rows);
+});
+
+const tradeSchema = z.object({
+  date: zDate,
+  accountId: z.number().int().positive(),
+  symbol: z.string().trim().min(1).max(20).transform((s) => s.toUpperCase()),
+  type: z.enum(["buy", "sell", "dividend"]),
+  quantity: z.number().nonnegative().default(0),
+  price: z.number().nonnegative(), // per-share for buy/sell; total cash for dividend
+  fees: z.number().nonnegative().default(0),
+  note: z.string().max(200).default(""),
+  // Only needed when the symbol is new and can't be looked up online.
+  name: z.string().max(80).optional(),
+  currency: zCurrency.optional(),
+  assetClass: z.enum(ASSET_CLASSES).optional(),
+});
+
+portfolio.post("/trades", async (c) => {
+  const t = await body(c, tradeSchema);
+  if (t.type !== "dividend" && t.quantity <= 0) throw new HttpError(400, "Quantity must be greater than 0");
+  if (!db.prepare("SELECT 1 FROM accounts WHERE id = ?").get(t.accountId)) throw new HttpError(400, "Unknown account");
+  const exists = db.prepare("SELECT 1 FROM securities WHERE symbol = ?").get(t.symbol);
+  if (!exists) {
+    let name = t.name ?? "",
+      currency = t.currency,
+      price: number | null = null,
+      prev: number | null = null;
+    try {
+      const q = await lookupSecurity(t.symbol);
+      name ||= q.name ?? "";
+      currency ??= q.currency ?? undefined;
+      price = q.price;
+      prev = q.prevClose;
+    } catch {
+      /* offline or unknown symbol — fall back to what the user provided */
+    }
+    if (!currency) throw new HttpError(400, `Couldn't look up ${t.symbol}. Provide its currency to add it manually.`);
+    db.prepare("INSERT INTO securities(symbol, name, asset_class, currency, price, prev_close, price_at, manual_price) VALUES (?, ?, ?, ?, ?, ?, datetime('now'), ?)").run(
+      t.symbol,
+      name,
+      t.assetClass ?? (/\.SI$/.test(t.symbol) ? "equity" : "equity"),
+      currency.toUpperCase(),
+      price ?? t.price,
+      prev,
+      price == null ? 1 : 0,
+    );
+  }
+  if (t.type === "sell") {
+    // Replay this position's history with the new trade inserted at its date — a backdated sell must not oversell.
+    const hist = db
+      .prepare("SELECT date, type, quantity FROM trades WHERE account_id = ? AND symbol = ? AND type != 'dividend' ORDER BY date, id")
+      .all(t.accountId, t.symbol) as { date: string; type: string; quantity: number }[];
+    const seq = [...hist.filter((x) => x.date <= t.date), { date: t.date, type: "sell", quantity: t.quantity }, ...hist.filter((x) => x.date > t.date)];
+    let held = 0;
+    for (const x of seq) {
+      held += x.type === "buy" ? x.quantity : -x.quantity;
+      if (held < -1e-9) throw new HttpError(400, `That would sell more ${t.symbol} than you held on ${x.date}`);
+    }
+  }
+  const info = db
+    .prepare("INSERT INTO trades(date, account_id, symbol, type, quantity, price, fees, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+    .run(t.date, t.accountId, t.symbol, t.type, t.quantity, t.price, t.fees, t.note);
+  takeSnapshot();
+  scheduleRebuild(t.date);
+  return c.json({ id: Number(info.lastInsertRowid) }, 201);
+});
+
+portfolio.delete("/trades/:id", (c) => {
+  const id = idParam(c);
+  const row = db.prepare("SELECT date FROM trades WHERE id = ?").get(id) as { date: string } | undefined;
+  db.prepare("DELETE FROM trades WHERE id = ?").run(id);
+  if (row) scheduleRebuild(row.date);
+  takeSnapshot();
+  return c.json({ ok: true });
+});
+
+portfolio.get("/securities/lookup", async (c) => {
+  const symbol = (c.req.query("symbol") ?? "").trim().toUpperCase();
+  if (!symbol) throw new HttpError(400, "symbol is required");
+  const local = db.prepare("SELECT * FROM securities WHERE symbol = ?").get(symbol);
+  if (local) return c.json({ source: "local", ...(local as object) });
+  try {
+    const q = await lookupSecurity(symbol);
+    return c.json({ source: "online", symbol, name: q.name, currency: q.currency, price: q.price });
+  } catch (e) {
+    throw new HttpError(404, (e as Error).message);
+  }
+});
+
+portfolio.patch("/securities/:symbol", async (c) => {
+  const symbol = c.req.param("symbol").toUpperCase();
+  const p = await body(
+    c,
+    z.object({
+      name: z.string().max(80).optional(),
+      assetClass: z.enum(ASSET_CLASSES).optional(),
+      region: z.string().max(40).optional(),
+      sector: z.string().max(40).optional(),
+      price: z.number().positive().optional(), // setting a price switches to manual pricing
+      manualPrice: z.boolean().optional(),
+    }),
+  );
+  const map: Record<string, unknown> = { name: p.name, asset_class: p.assetClass, region: p.region, sector: p.sector };
+  if (p.price !== undefined) Object.assign(map, { price: p.price, manual_price: 1, price_at: new Date().toISOString() });
+  if (p.manualPrice !== undefined) map.manual_price = p.manualPrice ? 1 : 0;
+  const keys = Object.keys(map).filter((k) => map[k] !== undefined);
+  if (keys.length) db.prepare(`UPDATE securities SET ${keys.map((k) => `${k} = @${k}`).join(", ")} WHERE symbol = @symbol`).run({ ...Object.fromEntries(keys.map((k) => [k, map[k]])), symbol });
+  takeSnapshot();
+  return c.json({ ok: true });
+});
+
+portfolio.post("/prices/refresh", async (c) => {
+  const r = await refreshPrices();
+  takeSnapshot();
+  return c.json(r);
+});
+
+/** Daily P&L series: pnl = Δvalue − Δdeposits; ret = time-weighted daily return. */
+portfolio.get("/portfolio/performance", (c) => {
+  const rows = db.prepare("SELECT date, value, cost FROM portfolio_snapshots ORDER BY date").all() as { date: string; value: number; cost: number }[];
+  const out: { date: string; value: number; deposits: number; pnl: number; ret: number | null }[] = [];
+  for (let i = 1; i < rows.length; i++) {
+    const p = rows[i - 1],
+      r = rows[i];
+    const flow = r.cost - p.cost;
+    const pnl = r.value - p.value - flow;
+    const base = p.value + flow; // deposits assumed at start of day
+    out.push({ date: r.date, value: r.value, deposits: r.cost, pnl, ret: base > 0 ? pnl / base : null });
+  }
+  return c.json({ days: out, rebuiltAt: getSetting<string | null>("historyRebuiltAt", null) });
+});
+
+portfolio.post("/portfolio/rebuild-history", async (c) => c.json(await rebuildHistoryFromMarket()));

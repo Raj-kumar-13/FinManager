@@ -1,0 +1,8 @@
+# Automatic HTTPS for FinManager. Set DOMAIN in .env and point its DNS at this server.
+# Remember COOKIE_SECURE=true in .env once you're on HTTPS.
+{$DOMAIN} {
+	encode zstd gzip
+	reverse_proxy finmanager:8080 {
+		flush_interval -1   # stream AI analyst responses token-by-token
+	}
+}

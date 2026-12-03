@@ -1,0 +1,47 @@
+# FinManager — self-hosted, always-on.
+#   docker compose up -d                      → app on http://<server>:8080
+#   docker compose --profile ai up -d         → + local Ollama for the AI analyst & PDF parsing
+#   docker compose --profile https up -d      → + Caddy with automatic HTTPS (set DOMAIN in .env)
+services:
+  finmanager:
+    build: .
+    image: finmanager:latest
+    container_name: finmanager
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATA_DIR: /data
+      # When using the "ai" profile, point at the bundled Ollama:
+      # OLLAMA_URL: http://ollama:11434
+    volumes:
+      - ./data:/data
+    ports:
+      - "8080:8080"   # remove this if you only expose via Caddy / a tunnel
+
+  ollama:
+    profiles: ["ai"]
+    image: ollama/ollama:latest
+    container_name: finmanager-ollama
+    restart: unless-stopped
+    volumes:
+      - ollama:/root/.ollama
+    # Uncomment for NVIDIA GPUs:
+    # deploy: { resources: { reservations: { devices: [{ capabilities: [gpu] }] } } }
+
+  caddy:
+    profiles: ["https"]
+    image: caddy:2
+    container_name: finmanager-caddy
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:-finance.example.com}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data
+
+volumes:
+  ollama:
+  caddy:

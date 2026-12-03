@@ -1,0 +1,223 @@
+@import "tailwindcss";
+
+@custom-variant light (&:where([data-theme="light"], [data-theme="light"] *));
+
+/* ── Design tokens ────────────────────────────────────────────────────────
+   Semantic roles (not raw colors) so light/dark swap in one place.
+   pos = income / gains / under budget      neg = spending / losses / over budget
+   warn = needs attention (review, 80%+)    accent = net worth, investments, primary actions */
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0b0f17;
+  --surface: #131a26;
+  --surface-2: #182132; /* raised / hover */
+  --surface-3: #1e293b;
+  --border: #1e293b;
+  --border-strong: #2b3a52;
+  --fg: #e6ebf3;
+  --muted: #94a3b8;
+  --subtle: #64748b;
+  --accent: #6366f1;
+  --accent-fg: #a5b4fc;
+  --pos: #10b981;
+  --pos-fg: #34d399;
+  --neg: #f43f5e;
+  --neg-fg: #fb7185;
+  --warn: #f59e0b;
+  --warn-fg: #fbbf24;
+  --grid: #1c2536;
+  --axis: #334155;
+  /* Categorical series (validated vs #131A26: CVD ΔE ≥ 10.1, contrast ≥ 3:1) */
+  --s1: #338ced;
+  --s2: #e76624;
+  --s3: #00a888;
+  --s4: #d28e05;
+  --s5: #e24d8b;
+  --s6: #0aac23;
+  --s7: #9887ef;
+  --s8: #eb6263;
+  --shadow: 0 1px 0 rgb(255 255 255 / 0.03) inset, 0 8px 24px -12px rgb(0 0 0 / 0.6);
+}
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f5f7fb;
+  --surface: #ffffff;
+  --surface-2: #f8fafc;
+  --surface-3: #eef2f7;
+  --border: #e5e9f0;
+  --border-strong: #cfd6e2;
+  --fg: #0f172a;
+  --muted: #526075;
+  --subtle: #7b8799;
+  --accent: #4f46e5;
+  --accent-fg: #4338ca;
+  --pos: #059669;
+  --pos-fg: #047857;
+  --neg: #e11d48;
+  --neg-fg: #be123c;
+  --warn: #d97706;
+  --warn-fg: #b45309;
+  --grid: #eef1f6;
+  --axis: #cbd5e1;
+  --s1: #257de0;
+  --s2: #f47230;
+  --s3: #00b894;
+  --s4: #f2a600;
+  --s5: #ee7fac;
+  --s6: #008a17;
+  --s7: #6a4ce2;
+  --s8: #ec4647;
+  --shadow: 0 1px 2px rgb(15 23 42 / 0.04), 0 8px 24px -16px rgb(15 23 42 / 0.18);
+}
+
+@theme inline {
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, "SF Mono", Menlo, monospace;
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-subtle: var(--subtle);
+  --color-accent: var(--accent);
+  --color-accent-fg: var(--accent-fg);
+  --color-pos: var(--pos);
+  --color-pos-fg: var(--pos-fg);
+  --color-neg: var(--neg);
+  --color-neg-fg: var(--neg-fg);
+  --color-warn: var(--warn);
+  --color-warn-fg: var(--warn-fg);
+  --shadow-card: var(--shadow);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    @apply bg-bg font-sans text-fg antialiased;
+    font-feature-settings: "cv11", "ss01";
+    -webkit-tap-highlight-color: transparent;
+  }
+  ::selection {
+    background: color-mix(in oklab, var(--accent) 35%, transparent);
+  }
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+  /* Scrollbars that don't shout */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
+  }
+  input[type="number"]::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+  }
+  input[type="date"]::-webkit-calendar-picker-indicator {
+    filter: invert(0.6);
+  }
+}
+
+/* Every money figure: monospace + tabular digits so columns align. */
+.num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums slashed-zero;
+  letter-spacing: -0.01em;
+}
+
+/* ── Privacy mode: blur every figure tagged data-private, plus chart axes/tooltips ── */
+.privacy [data-private],
+.privacy .recharts-cartesian-axis-tick-value,
+.privacy .recharts-tooltip-wrapper,
+.privacy .recharts-label {
+  filter: blur(7px);
+  transition: filter 0.15s;
+}
+.privacy [data-private]:hover:not(.no-peek) {
+  filter: blur(0);
+}
+
+/* Recharts polish */
+.recharts-surface:focus,
+.recharts-wrapper:focus,
+.recharts-sector:focus {
+  outline: none;
+}
+.recharts-cartesian-axis-tick-value {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  fill: var(--subtle);
+}
+
+/* Skeleton shimmer */
+.skeleton {
+  background: linear-gradient(90deg, var(--surface-2) 0%, var(--surface-3) 50%, var(--surface-2) 100%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s ease-in-out infinite;
+  border-radius: 8px;
+}
+@keyframes shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+@keyframes slide-in-right {
+  from {
+    transform: translateX(100%);
+  }
+}
+@keyframes slide-up {
+  from {
+    transform: translateY(100%);
+  }
+}
+@keyframes pop {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -48%) scale(0.97);
+  }
+}
+.animate-fade-up {
+  animation: fade-up 0.25s ease-out both;
+}
+.animate-drawer {
+  animation: slide-in-right 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.animate-sheet {
+  animation: slide-up 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.animate-pop {
+  animation: pop 0.16s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.hatch {
+  background-image: repeating-linear-gradient(135deg, transparent 0 4px, color-mix(in oklab, var(--neg) 35%, transparent) 4px 6px);
+}

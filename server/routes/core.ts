@@ -1,0 +1,542 @@
+import { Hono } from "hono";
+import { z } from "zod";
+import crypto from "node:crypto";
+import { db, getSetting } from "../db.js";
+import { config } from "../config.js";
+import {
+  accountValues,
+  balanceSheet,
+  cashflow,
+  computeHoldings,
+  currentMonth,
+  fxRates,
+  isMonth,
+  learnMerchant,
+  LIQUID_TYPES,
+  monthBounds,
+  securitiesMap,
+  shiftMonth,
+  spendByCategory,
+  today,
+  toBase,
+} from "../services/ledger.js";
+import { HttpError } from "../services/inbox.js";
+import { refreshPrices } from "../services/prices.js";
+import { imapStatus } from "../services/imap.js";
+import { ollamaEnabled } from "../services/ollama.js";
+import { body, idParam, zCents, zCurrency, zDate } from "./util.js";
+
+export const core = new Hono();
+
+const monthParam = (m: string | undefined) => (isMonth(m) ? m : currentMonth());
+
+// ── Meta (top bar status) ────────────────────────────────────────────────
+core.get("/meta", (c) => {
+  const pending = (db.prepare("SELECT COUNT(*) n FROM inbox_items WHERE status = 'pending'").get() as { n: number }).n;
+  const uncategorized = (db.prepare("SELECT COUNT(*) n FROM transactions WHERE category_id IS NULL AND kind IN ('expense','income')").get() as { n: number }).n;
+  return c.json({
+    baseCurrency: config.baseCurrency,
+    pricesUpdatedAt: getSetting<string | null>("pricesUpdatedAt", null),
+    lastPriceRefresh: getSetting("lastPriceRefresh", null),
+    fx: fxRates(),
+    inboxPending: pending,
+    uncategorized,
+    ai: { enabled: ollamaEnabled(), model: config.ollama.model },
+    imap: imapStatus(),
+    ingestWebhook: !!config.ingestToken,
+    today: today(),
+  });
+});
+
+// ── Snapshots helpers ─────────────────────────────────────────────────────
+function snapshotTotalsAt(date: string) {
+  // Most recent snapshot on/before `date`, per account.
+  const rows = db
+    .prepare(
+      `SELECT a.type, s.value FROM snapshots s JOIN accounts a ON a.id = s.account_id
+       WHERE s.date = (SELECT MAX(date) FROM snapshots WHERE date <= ?)`,
+    )
+    .all(date) as { type: string; value: number }[];
+  if (!rows.length) return null;
+  let net = 0,
+    cash = 0,
+    invested = 0;
+  for (const r of rows) {
+    net += r.value;
+    if (LIQUID_TYPES.has(r.type)) cash += r.value;
+    if (r.type === "brokerage" || r.type === "retirement" || r.type === "fixed_income") invested += r.value;
+  }
+  return { net, cash, invested };
+}
+
+function daysAgo(n: number) {
+  const d = new Date();
+  d.setDate(d.getDate() - n);
+  return d.toISOString().slice(0, 10);
+}
+
+// ── Dashboard ─────────────────────────────────────────────────────────────
+core.get("/dashboard", (c) => {
+  const month = monthParam(c.req.query("month"));
+  const { start, end } = monthBounds(month);
+  const prevMonth = shiftMonth(month, -1);
+  const pb = monthBounds(prevMonth);
+  const bs = balanceSheet();
+  const prev = snapshotTotalsAt(daysAgo(30));
+  const cf = cashflow(start, end);
+  // Month-to-date must be compared with the same point last month, not a full month.
+  const t = today();
+  const isCurrent = month === t.slice(0, 7);
+  const prevEnd = isCurrent ? `${prevMonth}-${String(Math.min(Number(t.slice(8, 10)), pb.days)).padStart(2, "0")}` : pb.end;
+  const pcf = cashflow(pb.start, prevEnd);
+  const pcfFull = cashflow(pb.start, pb.end);
+  const brokerageCash = bs.accounts.filter((a) => a.type === "brokerage").reduce((s, a) => s + (a.valueBase - a.holdingsValue), 0);
+
+  // Allocation by asset class across all assets.
+  const fx = fxRates();
+  const secs = securitiesMap();
+  const alloc = new Map<string, number>();
+  const add = (k: string, v: number) => v > 0 && alloc.set(k, (alloc.get(k) ?? 0) + v);
+  for (const h of computeHoldings()) {
+    if (h.quantity <= 0) continue;
+    const s = secs.get(h.symbol);
+    const v = toBase(Math.round(h.quantity * (s?.price ?? h.avgCost) * 100), s?.currency ?? config.baseCurrency, fx);
+    const cls = s?.asset_class ?? "equity";
+    add(cls === "etf" || cls === "equity" ? "Equities" : cls === "reit" ? "REITs" : cls === "bond" ? "Bonds" : cls === "crypto" ? "Crypto" : "Other", v);
+  }
+  for (const a of bs.accounts) {
+    if (a.isLiability) continue;
+    if (LIQUID_TYPES.has(a.type)) add("Cash", a.valueBase);
+    else if (a.type === "retirement") add("Retirement", a.valueBase - a.holdingsValue);
+    else if (a.type === "brokerage") add("Cash", a.valueBase - a.holdingsValue);
+    else if (a.type === "property") add("Property", a.valueBase);
+    else if (a.type === "fixed_income") add("T-bills & deposits", a.valueBase);
+    else if (!a.holdingsValue) add("Other", a.valueBase);
+  }
+
+  const series = db.prepare("SELECT date, SUM(value) value FROM snapshots GROUP BY date ORDER BY date").all() as { date: string; value: number }[];
+  const pending = db
+    .prepare(
+      `SELECT i.*, a.name account_name FROM inbox_items i LEFT JOIN accounts a ON a.id = i.account_id
+       WHERE i.status = 'pending' ORDER BY i.created_at DESC LIMIT 4`,
+    )
+    .all();
+  const pendingCount = (db.prepare("SELECT COUNT(*) n FROM inbox_items WHERE status='pending'").get() as { n: number }).n;
+
+  const spend = spendByCategory(start, end);
+  const cats = db.prepare("SELECT id, name, icon, budget FROM categories WHERE kind = 'expense' AND archived = 0").all() as { id: number; name: string; icon: string; budget: number }[];
+  const topCategories = cats
+    .map((k) => ({ ...k, spent: spend.get(k.id) ?? 0 }))
+    .filter((k) => k.spent > 0)
+    .sort((a, b) => b.spent - a.spent)
+    .slice(0, 5);
+
+  return c.json({
+    month,
+    kpis: {
+      netWorth: { value: bs.netWorth, prev: prev?.net ?? null },
+      cash: { value: bs.cash, prev: prev?.cash ?? null },
+      invested: { value: bs.invested + brokerageCash, prev: prev?.invested ?? null },
+      savingsRate: { value: cf.savingsRate, prev: pcfFull.savingsRate },
+    },
+    assets: bs.assets,
+    liabilities: bs.liabilities,
+    cashflow: { ...cf, prev: pcf, comparedTo: isCurrent ? "same point last month" : "last month" },
+    allocation: [...alloc.entries()].map(([label, value]) => ({ label, value })).sort((a, b) => b.value - a.value),
+    netWorthSeries: series,
+    inbox: { pending: pendingCount, items: pending },
+    topCategories,
+  });
+});
+
+// ── Accounts ──────────────────────────────────────────────────────────────
+const ACCOUNT_TYPES = ["checking", "savings", "brokerage", "retirement", "cash", "credit_card", "loan", "property", "fixed_income", "other"] as const;
+
+core.get("/accounts", (c) => {
+  const accts = accountValues({ includeArchived: c.req.query("archived") === "1" });
+  const since = daysAgo(90);
+  const hist = db.prepare("SELECT account_id, date, value FROM snapshots WHERE date >= ? ORDER BY date").all(since) as { account_id: number; date: string; value: number }[];
+  const byAcc = new Map<number, number[]>();
+  for (const h of hist) {
+    const arr = byAcc.get(h.account_id) ?? [];
+    arr.push(h.value);
+    byAcc.set(h.account_id, arr);
+  }
+  return c.json(
+    accts.map((a) => {
+      const series = byAcc.get(a.id) ?? [];
+      const step = Math.max(1, Math.floor(series.length / 30));
+      return { ...a, spark: series.filter((_, i) => i % step === 0 || i === series.length - 1) };
+    }),
+  );
+});
+
+const accountSchema = z.object({
+  name: z.string().trim().min(1).max(60),
+  institution: z.string().trim().max(60).optional().default(""),
+  type: z.enum(ACCOUNT_TYPES),
+  currency: zCurrency.default(config.baseCurrency),
+  openingBalance: zCents.default(0),
+  color: z.string().max(20).nullish(),
+  // Credit cards: billing cycle & limit.
+  statementDay: z.number().int().min(1).max(31).nullish(),
+  dueDay: z.number().int().min(1).max(31).nullish(),
+  creditLimit: zCents.min(0).nullish(),
+});
+
+core.post("/accounts", async (c) => {
+  const a = await body(c, accountSchema);
+  const balance = ["credit_card", "loan"].includes(a.type) ? -Math.abs(a.openingBalance) : a.openingBalance;
+  const sort = (db.prepare("SELECT COALESCE(MAX(sort), 0) + 1 s FROM accounts").get() as { s: number }).s;
+  const info = db
+    .prepare("INSERT INTO accounts(name, institution, type, currency, opening_balance, color, sort, statement_day, due_day, credit_limit) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    .run(a.name, a.institution, a.type, a.currency, balance, a.color ?? null, sort, a.statementDay ?? null, a.dueDay ?? null, a.creditLimit ?? 0);
+  // New currency? Fetch its FX rate now instead of counting it 1:1 until the next scheduled refresh.
+  if (a.currency !== config.baseCurrency && !fxRates()[a.currency]) refreshPrices().catch(() => {});
+  return c.json({ id: Number(info.lastInsertRowid) }, 201);
+});
+
+core.patch("/accounts/:id", async (c) => {
+  const id = idParam(c);
+  const a = await body(c, accountSchema.partial().extend({ archived: z.boolean().optional(), sort: z.number().int().optional() }));
+  const fields: Record<string, unknown> = {};
+  if (a.name !== undefined) fields.name = a.name;
+  if (a.institution !== undefined) fields.institution = a.institution;
+  if (a.type !== undefined) fields.type = a.type;
+  if (a.color !== undefined) fields.color = a.color;
+  if (a.archived !== undefined) fields.archived = a.archived ? 1 : 0;
+  if (a.sort !== undefined) fields.sort = a.sort;
+  if (a.statementDay !== undefined) fields.statement_day = a.statementDay;
+  if (a.dueDay !== undefined) fields.due_day = a.dueDay;
+  if (a.creditLimit !== undefined) fields.credit_limit = a.creditLimit ?? 0;
+  const keys = Object.keys(fields);
+  if (keys.length) db.prepare(`UPDATE accounts SET ${keys.map((k) => `${k} = @${k}`).join(", ")} WHERE id = @id`).run({ ...fields, id });
+  return c.json({ ok: true });
+});
+
+core.delete("/accounts/:id", (c) => {
+  const id = idParam(c);
+  const used = db.prepare("SELECT (SELECT COUNT(*) FROM transactions WHERE account_id = ?) + (SELECT COUNT(*) FROM trades WHERE account_id = ?) n").get(id, id) as { n: number };
+  // Never silently destroy history: accounts with activity are archived instead.
+  if (used.n) db.prepare("UPDATE accounts SET archived = 1 WHERE id = ?").run(id);
+  else db.prepare("DELETE FROM accounts WHERE id = ?").run(id);
+  return c.json({ ok: true, archived: used.n > 0 });
+});
+
+/** Type in the real balance; we book the difference as an adjustment. */
+core.post("/accounts/:id/reconcile", async (c) => {
+  const id = idParam(c);
+  const { balance, date } = await body(c, z.object({ balance: zCents, date: zDate.optional() }));
+  const acct = accountValues({ includeArchived: true }).find((a) => a.id === id);
+  if (!acct) throw new HttpError(404, "Account not found");
+  const target = acct.isLiability ? -Math.abs(balance) : balance;
+  const diff = target - acct.cashBalance;
+  if (diff === 0) return c.json({ adjusted: 0 });
+  db.prepare("INSERT INTO transactions(date, account_id, amount, merchant, note, kind, source) VALUES (?, ?, ?, 'Balance reconciliation', '', 'adjustment', 'manual')").run(
+    date ?? today(),
+    id,
+    diff,
+  );
+  return c.json({ adjusted: diff });
+});
+
+// ── Net worth history ─────────────────────────────────────────────────────
+core.get("/networth/history", (c) => {
+  const rows = db
+    .prepare("SELECT s.date, a.type, SUM(s.value) value FROM snapshots s JOIN accounts a ON a.id = s.account_id GROUP BY s.date, a.type ORDER BY s.date")
+    .all() as { date: string; type: string; value: number }[];
+  const byDate = new Map<string, { date: string; cash: number; investments: number; retirement: number; other: number; liabilities: number; net: number }>();
+  for (const r of rows) {
+    const d = byDate.get(r.date) ?? { date: r.date, cash: 0, investments: 0, retirement: 0, other: 0, liabilities: 0, net: 0 };
+    const k = LIQUID_TYPES.has(r.type) ? "cash" : r.type === "brokerage" || r.type === "fixed_income" ? "investments" : r.type === "retirement" ? "retirement" : r.type === "credit_card" || r.type === "loan" ? "liabilities" : "other";
+    d[k] += r.value;
+    d.net += r.value;
+    byDate.set(r.date, d);
+  }
+  const all = [...byDate.values()];
+  // Month-end table rows for the snapshot table.
+  const monthly = all.filter((d, i) => i === all.length - 1 || all[i + 1].date.slice(0, 7) !== d.date.slice(0, 7));
+  return c.json({ daily: all, monthly });
+});
+
+// ── Categories ────────────────────────────────────────────────────────────
+core.get("/categories", (c) =>
+  c.json(
+    db
+      .prepare(
+        `SELECT k.*, (SELECT COUNT(*) FROM transactions t WHERE t.category_id = k.id AND t.date >= date('now', '-90 days')) uses
+         FROM categories k WHERE archived = 0 ORDER BY sort, id`,
+      )
+      .all(),
+  ),
+);
+
+const categorySchema = z.object({
+  name: z.string().trim().min(1).max(40),
+  group: z.string().trim().min(1).max(40).default("Other"),
+  kind: z.enum(["expense", "income"]).default("expense"),
+  icon: z.string().max(40).default("circle"),
+  budget: zCents.min(0).default(0),
+});
+core.post("/categories", async (c) => {
+  const k = await body(c, categorySchema);
+  const sort = (db.prepare("SELECT COALESCE(MAX(sort), 0) + 1 s FROM categories").get() as { s: number }).s;
+  const info = db.prepare("INSERT INTO categories(name, group_name, kind, icon, budget, sort) VALUES (?, ?, ?, ?, ?, ?)").run(k.name, k.group, k.kind, k.icon, k.budget, sort);
+  return c.json({ id: Number(info.lastInsertRowid) }, 201);
+});
+core.patch("/categories/:id", async (c) => {
+  const id = idParam(c);
+  const k = await body(c, categorySchema.partial());
+  const map: Record<string, unknown> = { name: k.name, group_name: k.group, kind: k.kind, icon: k.icon, budget: k.budget };
+  const keys = Object.keys(map).filter((x) => map[x] !== undefined);
+  if (keys.length) db.prepare(`UPDATE categories SET ${keys.map((x) => `${x} = @${x}`).join(", ")} WHERE id = @id`).run({ ...Object.fromEntries(keys.map((x) => [x, map[x]])), id });
+  return c.json({ ok: true });
+});
+core.delete("/categories/:id", (c) => {
+  const id = idParam(c);
+  db.prepare("UPDATE categories SET archived = 1 WHERE id = ?").run(id);
+  return c.json({ ok: true });
+});
+
+// ── Budget ────────────────────────────────────────────────────────────────
+core.get("/budget", (c) => {
+  const month = monthParam(c.req.query("month"));
+  const { start, end, days } = monthBounds(month);
+  const spend = spendByCategory(start, end);
+  // 3-month average for context ("you usually spend ~$X here").
+  const avgStart = monthBounds(shiftMonth(month, -3)).start;
+  const avgEnd = monthBounds(shiftMonth(month, -1)).end;
+  const hist = spendByCategory(avgStart, avgEnd);
+  const cats = db.prepare("SELECT * FROM categories WHERE archived = 0 AND kind = 'expense' ORDER BY sort, id").all() as {
+    id: number;
+    name: string;
+    group_name: string;
+    icon: string;
+    budget: number;
+  }[];
+  const groups = new Map<string, { name: string; budget: number; spent: number; categories: unknown[] }>();
+  let budgeted = 0,
+    spent = 0;
+  for (const k of cats) {
+    const s = spend.get(k.id) ?? 0;
+    const g = groups.get(k.group_name) ?? { name: k.group_name, budget: 0, spent: 0, categories: [] };
+    g.categories.push({ id: k.id, name: k.name, icon: k.icon, budget: k.budget, spent: s, avg3: Math.round((hist.get(k.id) ?? 0) / 3) });
+    g.budget += k.budget;
+    g.spent += s;
+    groups.set(k.group_name, g);
+    budgeted += k.budget;
+    spent += s;
+  }
+  const uncategorized = spend.get(null) ?? 0;
+  spent += uncategorized;
+  const t = today();
+  const isCurrent = month === t.slice(0, 7);
+  const daysLeft = isCurrent ? days - Number(t.slice(8, 10)) + 1 : month > t.slice(0, 7) ? days : 0;
+  const remaining = budgeted - spent;
+  const cf = cashflow(start, end);
+  return c.json({
+    month,
+    days,
+    daysLeft,
+    summary: { budgeted, spent, remaining, income: cf.income, safeToSpend: daysLeft > 0 ? Math.max(0, Math.floor(remaining / daysLeft)) : null },
+    uncategorized,
+    groups: [...groups.values()],
+  });
+});
+
+// ── Transactions ──────────────────────────────────────────────────────────
+core.get("/transactions", (c) => {
+  const q = c.req.query();
+  const where: string[] = [];
+  const params: Record<string, unknown> = {};
+  if (isMonth(q.month)) {
+    const b = monthBounds(q.month);
+    where.push("t.date BETWEEN @start AND @end");
+    Object.assign(params, { start: b.start, end: b.end });
+  }
+  if (q.q) {
+    where.push("(t.merchant LIKE @q OR t.note LIKE @q OR k.name LIKE @q)");
+    params.q = `%${q.q}%`;
+  }
+  if (q.categoryId) {
+    where.push("t.category_id = @cat");
+    params.cat = Number(q.categoryId);
+  }
+  if (q.accountId) {
+    where.push("t.account_id = @acc");
+    params.acc = Number(q.accountId);
+  }
+  if (q.kind && ["expense", "income", "transfer", "adjustment"].includes(q.kind)) {
+    where.push("t.kind = @kind");
+    params.kind = q.kind;
+  }
+  if (q.source && ["manual", "email", "csv", "statement", "system"].includes(q.source)) {
+    where.push("t.source = @source");
+    params.source = q.source;
+  }
+  if (q.uncategorized === "1") where.push("t.category_id IS NULL AND t.kind IN ('expense','income')");
+  const sql = `SELECT t.*, a.name account_name, a.currency, a.institution, k.name category_name, k.icon category_icon
+    FROM transactions t JOIN accounts a ON a.id = t.account_id LEFT JOIN categories k ON k.id = t.category_id
+    ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY t.date DESC, t.id DESC LIMIT ${Math.min(Number(q.limit) || 500, 2000)}`;
+  return c.json(db.prepare(sql).all(params));
+});
+
+const txSchema = z.object({
+  date: zDate,
+  accountId: z.number().int().positive(),
+  amount: zCents.positive(), // always positive; `kind` decides the sign
+  kind: z.enum(["expense", "income", "transfer"]),
+  categoryId: z.number().int().positive().nullish(),
+  merchant: z.string().trim().max(80).default(""),
+  note: z.string().trim().max(500).default(""),
+  toAccountId: z.number().int().positive().optional(),
+  toAmount: zCents.positive().optional(), // for cross-currency transfers
+  // One-sided transfer with money coming from / going to somewhere FinManager doesn't track.
+  external: z.enum(["from", "to"]).optional(),
+});
+
+core.post("/transactions", async (c) => {
+  const t = await body(c, txSchema);
+  const ins = db.prepare("INSERT INTO transactions(date, account_id, amount, category_id, merchant, note, kind, source, transfer_id) VALUES (?, ?, ?, ?, ?, ?, ?, 'manual', ?)");
+  if (t.kind === "transfer" && t.external) {
+    const tid = crypto.randomUUID();
+    const amount = t.external === "from" ? t.amount : -t.amount; // from outside → money in
+    const info = ins.run(t.date, t.accountId, amount, null, t.merchant || (amount > 0 ? "Deposit" : "Withdrawal"), t.note, "transfer", tid);
+    return c.json({ ids: [Number(info.lastInsertRowid)] }, 201);
+  }
+  if (t.kind === "transfer") {
+    if (!t.toAccountId || t.toAccountId === t.accountId) throw new HttpError(400, "Pick a different destination account");
+    const tid = crypto.randomUUID();
+    const label = t.merchant || "Transfer";
+    const ids = db.transaction(() => [
+      Number(ins.run(t.date, t.accountId, -t.amount, null, label, t.note, "transfer", tid).lastInsertRowid),
+      Number(ins.run(t.date, t.toAccountId!, t.toAmount ?? t.amount, null, label, t.note, "transfer", tid).lastInsertRowid),
+    ])();
+    return c.json({ ids }, 201);
+  }
+  const amount = t.kind === "expense" ? -t.amount : t.amount;
+  const info = ins.run(t.date, t.accountId, amount, t.categoryId ?? null, t.merchant, t.note, t.kind, null);
+  if (t.categoryId && t.merchant) learnMerchant(t.merchant, t.categoryId);
+  return c.json({ ids: [Number(info.lastInsertRowid)] }, 201);
+});
+
+core.patch("/transactions/:id", async (c) => {
+  const id = idParam(c);
+  const p = await body(
+    c,
+    z.object({
+      date: zDate.optional(),
+      categoryId: z.number().int().positive().nullable().optional(),
+      merchant: z.string().trim().max(80).optional(),
+      note: z.string().trim().max(500).optional(),
+      amount: zCents.optional(), // signed
+      accountId: z.number().int().positive().optional(),
+    }),
+  );
+  const cur = db.prepare("SELECT * FROM transactions WHERE id = ?").get(id) as { merchant: string; kind: string } | undefined;
+  if (!cur) throw new HttpError(404, "Transaction not found");
+  // A transfer has two legs; changing one side's amount/account would unbalance it.
+  if (cur.kind === "transfer" && (p.amount !== undefined || p.accountId !== undefined)) throw new HttpError(400, "Delete and re-create a transfer to change its amount or accounts");
+  // Kind is kept as-is: a positive "expense" is a refund and should reduce that category's spend, not count as income.
+  const map: Record<string, unknown> = { date: p.date, category_id: p.categoryId, merchant: p.merchant, note: p.note, amount: p.amount, account_id: p.accountId };
+  const keys = Object.keys(map).filter((k) => map[k] !== undefined);
+  if (keys.length) db.prepare(`UPDATE transactions SET ${keys.map((k) => `${k} = @${k}`).join(", ")} WHERE id = @id`).run({ ...Object.fromEntries(keys.map((k) => [k, map[k]])), id });
+  if (p.categoryId) learnMerchant(p.merchant ?? cur.merchant, p.categoryId);
+  return c.json({ ok: true });
+});
+
+core.delete("/transactions/:id", (c) => {
+  const id = idParam(c);
+  const row = db.prepare("SELECT * FROM transactions WHERE id = ?").get(id) as Record<string, unknown> | undefined;
+  if (!row) throw new HttpError(404, "Transaction not found");
+  const rows = row.transfer_id ? (db.prepare("SELECT * FROM transactions WHERE transfer_id = ?").all(row.transfer_id) as Record<string, unknown>[]) : [row];
+  db.transaction(() => {
+    for (const r of rows) db.prepare("DELETE FROM transactions WHERE id = ?").run(r.id);
+  })();
+  return c.json({ deleted: rows }); // returned so the client can offer Undo
+});
+
+/** Re-insert rows previously returned by DELETE (Undo). */
+core.post("/transactions/restore", async (c) => {
+  const { rows } = await body(c, z.object({ rows: z.array(z.record(z.string(), z.unknown())).max(10) }));
+  const ins = db.prepare(
+    "INSERT INTO transactions(id, date, account_id, amount, category_id, merchant, note, kind, source, transfer_id, created_at) VALUES (@id, @date, @account_id, @amount, @category_id, @merchant, @note, @kind, @source, @transfer_id, @created_at)",
+  );
+  db.transaction(() => {
+    for (const r of rows) ins.run(r);
+  })();
+  return c.json({ ok: true });
+});
+
+core.get("/merchants", (c) => {
+  const q = (c.req.query("q") ?? "").trim();
+  const rows = db
+    .prepare(
+      `SELECT merchant, category_id, COUNT(*) n, MAX(date) last,
+        (SELECT amount FROM transactions t2 WHERE t2.merchant = t.merchant ORDER BY date DESC LIMIT 1) last_amount,
+        (SELECT account_id FROM transactions t2 WHERE t2.merchant = t.merchant ORDER BY date DESC LIMIT 1) last_account
+       FROM transactions t WHERE merchant != '' AND kind IN ('expense','income') AND merchant LIKE ?
+       GROUP BY merchant ORDER BY n DESC, last DESC LIMIT 8`,
+    )
+    .all(`%${q}%`);
+  return c.json(rows);
+});
+
+// ── Spending analytics (powers Monthly / Yearly views and the "where it went" pies) ──
+/** Per-day income & spending (base cents) for a month — powers the cash-flow calendar. */
+core.get("/analytics/daily", (c) => {
+  const month = monthParam(c.req.query("month"));
+  const { start, end } = monthBounds(month);
+  const fx = fxRates();
+  const rows = db
+    .prepare(
+      `SELECT t.date, t.kind, t.amount, a.currency FROM transactions t JOIN accounts a ON a.id = t.account_id
+       WHERE t.date BETWEEN ? AND ? AND t.kind IN ('income','expense')`,
+    )
+    .all(start, end) as { date: string; kind: string; amount: number; currency: string }[];
+  const days = new Map<string, { date: string; income: number; spent: number; count: number }>();
+  for (const r of rows) {
+    const d = days.get(r.date) ?? { date: r.date, income: 0, spent: 0, count: 0 };
+    const v = toBase(r.amount, r.currency, fx);
+    if (r.kind === "income") d.income += v;
+    else d.spent -= v;
+    d.count++;
+    days.set(r.date, d);
+  }
+  return c.json({ month, days: [...days.values()].sort((a, b) => a.date.localeCompare(b.date)) });
+});
+
+core.get("/analytics/monthly", (c) => {
+  const fx = fxRates();
+  const rows = db
+    .prepare(
+      `SELECT substr(t.date, 1, 7) month, t.kind, t.category_id, SUM(t.amount) total, a.currency
+       FROM transactions t JOIN accounts a ON a.id = t.account_id
+       WHERE t.kind IN ('income','expense') GROUP BY month, t.kind, t.category_id, a.currency ORDER BY month`,
+    )
+    .all() as { month: string; kind: string; category_id: number | null; total: number; currency: string }[];
+  const months = new Map<string, { month: string; income: number; spent: number; spend: Record<string, number>; earn: Record<string, number> }>();
+  const allTime = new Map<string, number>();
+  for (const r of rows) {
+    const m = months.get(r.month) ?? { month: r.month, income: 0, spent: 0, spend: {}, earn: {} };
+    const v = toBase(r.total, r.currency, fx);
+    const key = String(r.category_id ?? "none");
+    if (r.kind === "income") {
+      m.income += v;
+      m.earn[key] = (m.earn[key] ?? 0) + v;
+    } else {
+      m.spent -= v; // refunds (positive expense rows) reduce spend
+      m.spend[key] = (m.spend[key] ?? 0) - v;
+      allTime.set(key, (allTime.get(key) ?? 0) - v);
+    }
+    months.set(r.month, m);
+  }
+  // Stable colour slots: the 7 biggest spending categories of all time get slots 1–7, the rest fold into "Other" (8).
+  const ranked = [...allTime.entries()].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([k]) => k);
+  const cats = db.prepare("SELECT id, name, icon, group_name, kind FROM categories").all() as { id: number; name: string; icon: string; group_name: string; kind: string }[];
+  const categories = [
+    ...cats.map((k) => ({ id: String(k.id), name: k.name, icon: k.icon, group: k.group_name, kind: k.kind, slot: ranked.indexOf(String(k.id)) })),
+    { id: "none", name: "Uncategorized", icon: "circle", group: "Other", kind: "expense", slot: ranked.indexOf("none") },
+  ].map((k) => ({ ...k, slot: k.slot >= 0 && k.slot < 7 ? k.slot + 1 : 8 }));
+  return c.json({ months: [...months.values()], categories });
+});

@@ -1,0 +1,452 @@
+import { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import { ChevronLeft, ChevronRight, Plus, Search, X } from "lucide-react";
+import type { AnalyticsCategory, AnalyticsMonth, Transaction } from "@/lib/api";
+import { useAnalytics, useCategories, useTransactions } from "@/lib/queries";
+import { useUI } from "@/lib/store";
+import { byYear, stackRow, stackSeries, sumCategories } from "@/lib/analytics";
+import { localToday, monthLabel, money, pct, shiftMonth } from "@/lib/format";
+import { Button, Card, CardHeader, Chip, Input, Modal, Money, Segmented, Skeleton, cx } from "@/components/ui";
+import { IncomeSpendBars, StackedSpendBars } from "@/components/charts";
+import { SpendingBreakdown } from "@/components/SpendingBreakdown";
+import { Ledger, TxEditor } from "@/components/Ledger";
+import { CashCalendar } from "@/components/CashCalendar";
+
+function CalendarView() {
+  const { month } = useUI();
+  const categories = useCategories().data ?? [];
+  const [editing, setEditing] = useState<Transaction | null>(null);
+  return (
+    <>
+      <CashCalendar month={month} categories={categories} onEdit={setEditing} />
+      <Modal open={!!editing} onOpenChange={(o) => !o && setEditing(null)} title="Edit transaction">
+        {editing && <TxEditor tx={editing} onClose={() => setEditing(null)} />}
+      </Modal>
+    </>
+  );
+}
+
+type View = "transactions" | "calendar" | "monthly" | "yearly";
+type Filter = "all" | "expense" | "income" | "transfer" | "uncategorized" | "email";
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const emptyMonth = (month: string): AnalyticsMonth => ({ month, income: 0, spent: 0, spend: {}, earn: {} });
+
+export default function Cashflow() {
+  const [params, setParams] = useSearchParams();
+  const view = (params.get("view") as View) || "transactions";
+  const setView = (v: View) => {
+    const next = new URLSearchParams(params);
+    if (v === "transactions") next.delete("view");
+    else next.set("view", v);
+    setParams(next, { replace: true });
+  };
+  const analytics = useAnalytics();
+  const months = analytics.data?.months ?? [];
+  const categories = analytics.data?.categories ?? [];
+  // Income categories get colour slots by their own ranking (spending slots are ranked by spend).
+  const incomeCats = useMemo(() => {
+    const totals = sumCategories(months, "earn");
+    const ranked = Object.entries(totals).sort((a, b) => b[1] - a[1]).map(([k]) => k);
+    return categories.map((c) => ({ ...c, slot: ranked.indexOf(c.id) >= 0 && ranked.indexOf(c.id) < 7 ? ranked.indexOf(c.id) + 1 : 8 }));
+  }, [months, categories]);
+
+  return (
+    <div className="space-y-4 md:space-y-5">
+      <Segmented
+        className="w-full sm:w-auto [&>button]:flex-1 sm:[&>button]:flex-none"
+        value={view}
+        onChange={setView}
+        options={[
+          { value: "transactions", label: "Transactions" },
+          { value: "calendar", label: "Calendar" },
+          { value: "monthly", label: "Monthly" },
+          { value: "yearly", label: "Yearly" },
+        ]}
+      />
+      {view === "transactions" && <TransactionsView months={months} categories={categories} incomeCats={incomeCats} loading={analytics.isLoading} />}
+      {view === "calendar" && <CalendarView />}
+      {view === "monthly" && <MonthlyView months={months} categories={categories} incomeCats={incomeCats} loading={analytics.isLoading} />}
+      {view === "yearly" && <YearlyView months={months} categories={categories} incomeCats={incomeCats} loading={analytics.isLoading} />}
+    </div>
+  );
+}
+
+interface ViewProps {
+  months: AnalyticsMonth[];
+  categories: AnalyticsCategory[];
+  incomeCats: AnalyticsCategory[];
+  loading: boolean;
+}
+
+function Stat({ label, value, sub, highlight }: { label: string; value: React.ReactNode; sub?: React.ReactNode; highlight?: boolean }) {
+  return (
+    <Card className={cx("p-4", highlight && "border-accent/40 bg-gradient-to-br from-accent/10 to-surface")}>
+      <div className="text-xs font-medium text-muted">{label}</div>
+      <div className="mt-2 text-xl font-semibold tracking-tight sm:text-2xl">{value}</div>
+      {sub && <div className="mt-1 truncate text-[11px] text-subtle">{sub}</div>}
+    </Card>
+  );
+}
+
+function PeriodStats({ cur, prev, prevLabel, days }: { cur: AnalyticsMonth; prev?: AnalyticsMonth; prevLabel: string; days: number }) {
+  const net = cur.income - cur.spent;
+  return (
+    <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <Stat label="Income" value={<Money cents={cur.income} tone="pos" />} sub={prev ? <>{prevLabel}: <Money cents={prev.income} /></> : undefined} />
+      <Stat label="Spending" value={<Money cents={cur.spent} />} sub={prev ? <>{prevLabel}: <Money cents={prev.spent} /></> : undefined} />
+      <Stat
+        label={net >= 0 ? "Saved" : "Overspent"}
+        highlight
+        value={<Money cents={Math.abs(net)} tone={net >= 0 ? "pos" : "neg"} />}
+        sub={cur.income > 0 ? `${pct(net / cur.income, { decimals: 0 })} of income` : "No income recorded"}
+      />
+      <Stat label="Average spend / day" value={<Money cents={days ? Math.round(cur.spent / days) : 0} />} sub={`over ${days} day${days === 1 ? "" : "s"}`} />
+    </section>
+  );
+}
+
+// ── Transactions (default) ────────────────────────────────────────────────
+function TransactionsView({ months, categories, incomeCats, loading }: ViewProps) {
+  const { month, openQuickAdd } = useUI();
+  const [params, setParams] = useSearchParams();
+  const [search, setSearch] = useState(params.get("q") ?? "");
+  const [debounced, setDebounced] = useState(search);
+  const [filter, setFilter] = useState<Filter>("all");
+  const [categoryId, setCategoryId] = useState<string | null>(null);
+  const [mode, setMode] = useState<"spend" | "earn">("spend");
+  const [editing, setEditing] = useState<Transaction | null>(null);
+  useEffect(() => {
+    const t = setTimeout(() => setDebounced(search), 250);
+    return () => clearTimeout(t);
+  }, [search]);
+  useEffect(() => {
+    if (params.get("q")) {
+      const next = new URLSearchParams(params);
+      next.delete("q");
+      setParams(next, { replace: true });
+    }
+  }, [params, setParams]);
+  useEffect(() => setCategoryId(null), [month]);
+
+  const txs = useTransactions({
+    month: debounced ? undefined : month, // searching spans all time
+    q: debounced,
+    categoryId: categoryId && categoryId !== "none" ? categoryId : undefined,
+    uncategorized: categoryId === "none" || filter === "uncategorized" ? 1 : undefined,
+    kind: filter === "expense" || filter === "income" || filter === "transfer" ? filter : undefined,
+    source: filter === "email" ? "email" : undefined,
+  });
+  const allCats = useCategories().data ?? [];
+  const uncategorizedCount = useTransactions({ month, uncategorized: 1 }).data?.length ?? 0;
+
+  const cur = months.find((m) => m.month === month) ?? emptyMonth(month);
+  const prev = months.find((m) => m.month === shiftMonth(month, -1));
+  const today = localToday();
+  const daysInMonth = new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).getDate();
+  const days = month === today.slice(0, 7) ? Number(today.slice(8, 10)) : daysInMonth;
+  // "Usual" = average of the previous 6 months, per category.
+  const average = useMemo(() => {
+    const prior = months.filter((m) => m.month < month && m.month >= shiftMonth(month, -6));
+    if (!prior.length) return undefined;
+    const sum = sumCategories(prior, mode);
+    return Object.fromEntries(Object.entries(sum).map(([k, v]) => [k, v / prior.length]));
+  }, [months, month, mode]);
+  const selectedName = categoryId ? (categories.find((c) => c.id === categoryId)?.name ?? "Category") : null;
+
+  return (
+    <>
+      {loading ? <Skeleton className="h-28 rounded-2xl" /> : <PeriodStats cur={cur} prev={prev} prevLabel="Last month" days={days} />}
+      <div className="grid items-start gap-4 md:gap-5 lg:grid-cols-[400px_1fr]">
+        <Card className="lg:sticky lg:top-20">
+          <CardHeader
+            title={mode === "spend" ? "Where it went" : "Where it came from"}
+            subtitle={`${monthLabel(month, true)} · click a slice to filter`}
+            action={
+              <Segmented
+                size="sm"
+                value={mode}
+                onChange={(m) => {
+                  setMode(m);
+                  setCategoryId(null);
+                }}
+                options={[
+                  { value: "spend", label: "Spending" },
+                  { value: "earn", label: "Income" },
+                ]}
+              />
+            }
+          />
+          <div className="px-4 pb-4">
+            {loading ? (
+              <Skeleton className="h-72" />
+            ) : (
+              <SpendingBreakdown
+                totals={mode === "spend" ? cur.spend : cur.earn}
+                categories={mode === "spend" ? categories : incomeCats}
+                selected={categoryId}
+                onSelect={setCategoryId}
+                average={average}
+                averageLabel="usual"
+                centerLabel={mode === "spend" ? "Spent" : "Earned"}
+                emptyText={mode === "spend" ? "No spending this month yet." : "No income this month yet."}
+              />
+            )}
+          </div>
+        </Card>
+
+        <Card className="min-w-0">
+          <div className="space-y-3 border-b border-border p-4">
+            <div className="flex gap-2">
+              <div className="relative flex-1">
+                <Search className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-subtle" />
+                <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search merchant, note or category (all months)" className="pl-9" />
+              </div>
+              <Button variant="primary" onClick={() => openQuickAdd({ tab: "expense" })}>
+                <Plus className="size-4" />
+                <span className="hidden sm:inline">Add</span>
+              </Button>
+            </div>
+            <div className="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-0.5">
+              {(
+                [
+                  ["all", "All"],
+                  ["expense", "Expenses"],
+                  ["income", "Income"],
+                  ["transfer", "Transfers"],
+                  ["uncategorized", "Uncategorized"],
+                  ["email", "From email"],
+                ] as [Filter, string][]
+              ).map(([v, l]) => (
+                <Chip key={v} active={filter === v} onClick={() => setFilter(v)} count={v === "uncategorized" ? uncategorizedCount : undefined} tone="warn">
+                  {l}
+                </Chip>
+              ))}
+              {selectedName && (
+                <Chip active onClick={() => setCategoryId(null)}>
+                  {selectedName} <X className="size-3" />
+                </Chip>
+              )}
+            </div>
+          </div>
+          <Ledger txs={txs.data} loading={txs.isLoading} categories={allCats} onEdit={setEditing} searching={!!debounced} />
+        </Card>
+      </div>
+      <Modal open={!!editing} onOpenChange={(o) => !o && setEditing(null)} title="Edit transaction">
+        {editing && <TxEditor tx={editing} onClose={() => setEditing(null)} />}
+      </Modal>
+    </>
+  );
+}
+
+// ── Monthly ───────────────────────────────────────────────────────────────
+function YearNav({ year, setYear, min, max }: { year: number; setYear: (y: number) => void; min: number; max: number }) {
+  return (
+    <div className="inline-flex items-center rounded-lg border border-border bg-surface-2">
+      <button className="grid size-8 place-items-center text-muted hover:text-fg disabled:opacity-30" disabled={year <= min} onClick={() => setYear(year - 1)} aria-label="Previous year">
+        <ChevronLeft className="size-4" />
+      </button>
+      <span className="num w-14 text-center text-sm font-medium">{year}</span>
+      <button className="grid size-8 place-items-center text-muted hover:text-fg disabled:opacity-30" disabled={year >= max} onClick={() => setYear(year + 1)} aria-label="Next year">
+        <ChevronRight className="size-4" />
+      </button>
+    </div>
+  );
+}
+
+function MonthlyView({ months, categories, incomeCats, loading }: ViewProps) {
+  const { month, setMonth } = useUI();
+  const today = localToday();
+  const thisYear = Number(today.slice(0, 4));
+  const minYear = months.length ? Number(months[0].month.slice(0, 4)) : thisYear;
+  const [year, setYear] = useState(Number(month.slice(0, 4)));
+  const [mode, setMode] = useState<"spend" | "earn">("spend");
+  const byMonth = new Map(months.map((m) => [m.month, m]));
+  const yearMonths = MONTHS.map((_, i) => `${year}-${String(i + 1).padStart(2, "0")}`).filter((m) => m <= today.slice(0, 7));
+  const rows = yearMonths.map((m) => byMonth.get(m) ?? emptyMonth(m));
+  const selected = month.startsWith(String(year)) ? month : yearMonths[yearMonths.length - 1];
+  const sel = byMonth.get(selected) ?? emptyMonth(selected);
+  const series = useMemo(() => stackSeries(categories), [categories]);
+  const average = useMemo(() => {
+    const prior = months.filter((m) => m.month < selected && m.month >= shiftMonth(selected, -12));
+    if (!prior.length) return undefined;
+    const sum = sumCategories(prior, mode);
+    return Object.fromEntries(Object.entries(sum).map(([k, v]) => [k, v / prior.length]));
+  }, [months, selected, mode]);
+  const totals = rows.reduce((t, r) => ({ income: t.income + r.income, spent: t.spent + r.spent }), { income: 0, spent: 0 });
+
+  if (loading) return <Skeleton className="h-96 rounded-2xl" />;
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-3">
+        <YearNav year={year} setYear={setYear} min={minYear} max={thisYear} />
+        <span className="text-sm text-muted">
+          {year}: <Money cents={totals.income} tone="pos" /> in · <Money cents={totals.spent} /> out · <Money cents={totals.income - totals.spent} sign tone="auto" /> net
+        </span>
+      </div>
+
+      <div className="grid gap-4 md:gap-5 xl:grid-cols-2">
+        <Card>
+          <CardHeader title="Income vs spending" subtitle="Click a month to see its breakdown" />
+          <div className="px-3 pb-3">
+            <IncomeSpendBars data={rows.map((r) => ({ key: r.month, label: MONTHS[Number(r.month.slice(5, 7)) - 1], income: r.income, spent: r.spent }))} selected={selected} onSelect={(k) => k && setMonth(k)} />
+          </div>
+        </Card>
+        <Card>
+          <CardHeader title="Spending by category" subtitle="Top categories; the rest grouped as Other" />
+          <div className="px-3 pb-3">
+            <StackedSpendBars
+              data={rows.map((r) => ({ key: r.month, label: MONTHS[Number(r.month.slice(5, 7)) - 1], ...stackRow(r.spend, categories) }))}
+              series={series}
+              selected={selected}
+              onSelect={(k) => k && setMonth(k)}
+            />
+          </div>
+        </Card>
+      </div>
+
+      <Card>
+        <CardHeader
+          title={`${monthLabel(selected, true)} breakdown`}
+          subtitle={`Compared with your average over the previous 12 months`}
+          action={
+            <Segmented
+              size="sm"
+              value={mode}
+              onChange={setMode}
+              options={[
+                { value: "spend", label: "Spending" },
+                { value: "earn", label: "Income" },
+              ]}
+            />
+          }
+        />
+        <div className="px-4 pb-5">
+          <SpendingBreakdown totals={mode === "spend" ? sel.spend : sel.earn} categories={mode === "spend" ? categories : incomeCats} average={average} averageLabel="12-mo avg" centerLabel={mode === "spend" ? "Spent" : "Earned"} layout="side" />
+        </div>
+      </Card>
+
+      <PeriodTable
+        title={`Months of ${year}`}
+        rows={[...rows].reverse().map((r) => ({ key: r.month, label: monthLabel(r.month, true), m: r }))}
+        categories={categories}
+        selected={selected}
+        onSelect={setMonth}
+      />
+    </>
+  );
+}
+
+// ── Yearly ────────────────────────────────────────────────────────────────
+function YearlyView({ months, categories, incomeCats, loading }: ViewProps) {
+  const years = useMemo(() => byYear(months), [months]);
+  const [selected, setSelected] = useState<string>(localToday().slice(0, 4));
+  const [mode, setMode] = useState<"spend" | "earn">("spend");
+  const series = useMemo(() => stackSeries(categories), [categories]);
+  const sel = years.find((y) => y.month === selected) ?? years[years.length - 1];
+  if (loading) return <Skeleton className="h-96 rounded-2xl" />;
+  if (!sel) return <Card className="p-10 text-center text-sm text-muted">No transactions yet.</Card>;
+  const perMonth = Object.fromEntries(Object.entries(mode === "spend" ? sel.spend : sel.earn).map(([k, v]) => [k, v]));
+  return (
+    <>
+      <div className="grid gap-4 md:gap-5 xl:grid-cols-2">
+        <Card>
+          <CardHeader title="Income vs spending by year" subtitle={years.length === 1 ? "More bars appear as years go by" : "Click a year to see its breakdown"} />
+          <div className="px-3 pb-3">
+            <IncomeSpendBars data={years.map((y) => ({ key: y.month, label: y.month, income: y.income, spent: y.spent }))} selected={sel.month} onSelect={(k) => k && setSelected(k)} />
+          </div>
+        </Card>
+        <Card>
+          <CardHeader title="Spending by category" subtitle="Per year" />
+          <div className="px-3 pb-3">
+            <StackedSpendBars data={years.map((y) => ({ key: y.month, label: y.month, ...stackRow(y.spend, categories) }))} series={series} selected={sel.month} onSelect={(k) => k && setSelected(k)} />
+          </div>
+        </Card>
+      </div>
+      <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Stat label={`Income ${sel.month}`} value={<Money cents={sel.income} tone="pos" />} sub={`${sel.count} month${sel.count === 1 ? "" : "s"} of data`} />
+        <Stat label={`Spending ${sel.month}`} value={<Money cents={sel.spent} />} />
+        <Stat label="Saved" highlight value={<Money cents={sel.income - sel.spent} sign tone="auto" />} sub={sel.income ? `${pct((sel.income - sel.spent) / sel.income, { decimals: 0 })} of income` : undefined} />
+        <Stat label="Average spend / month" value={<Money cents={Math.round(sel.spent / Math.max(1, sel.count))} />} />
+      </section>
+      <Card>
+        <CardHeader
+          title={`${sel.month} breakdown`}
+          action={
+            <Segmented
+              size="sm"
+              value={mode}
+              onChange={setMode}
+              options={[
+                { value: "spend", label: "Spending" },
+                { value: "earn", label: "Income" },
+              ]}
+            />
+          }
+        />
+        <div className="px-4 pb-5">
+          <SpendingBreakdown totals={perMonth} categories={mode === "spend" ? categories : incomeCats} centerLabel={mode === "spend" ? "Spent" : "Earned"} layout="side" />
+        </div>
+      </Card>
+      <PeriodTable title="All years" rows={[...years].reverse().map((y) => ({ key: y.month, label: y.month, m: y, count: y.count }))} categories={categories} selected={sel.month} onSelect={setSelected} />
+    </>
+  );
+}
+
+function PeriodTable({
+  title,
+  rows,
+  categories,
+  selected,
+  onSelect,
+}: {
+  title: string;
+  rows: { key: string; label: string; m: AnalyticsMonth; count?: number }[];
+  categories: AnalyticsCategory[];
+  selected: string;
+  onSelect: (k: string) => void;
+}) {
+  const names = new Map(categories.map((c) => [c.id, c.name]));
+  return (
+    <Card className="overflow-hidden">
+      <CardHeader title={title} />
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[640px] text-sm">
+          <thead>
+            <tr className="border-y border-border text-right text-[11px] tracking-wide text-subtle uppercase">
+              <th className="px-4 py-2 text-left font-medium">Period</th>
+              <th className="px-3 py-2 font-medium">Income</th>
+              <th className="px-3 py-2 font-medium">Spending</th>
+              <th className="px-3 py-2 font-medium">Net</th>
+              <th className="px-3 py-2 font-medium">Saved</th>
+              <th className="px-4 py-2 text-left font-medium">Biggest category</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(({ key, label, m }) => {
+              const top = Object.entries(m.spend).sort((a, b) => b[1] - a[1])[0];
+              return (
+                <tr key={key} onClick={() => onSelect(key)} className={cx("cursor-pointer border-b border-border/60 text-right last:border-0 hover:bg-surface-2/70", selected === key && "bg-accent/8")}>
+                  <td className="px-4 py-2 text-left font-medium">{label}</td>
+                  <td className="px-3 py-2"><Money cents={m.income} decimals={0} tone={m.income ? "pos" : "muted"} /></td>
+                  <td className="px-3 py-2"><Money cents={m.spent} decimals={0} /></td>
+                  <td className="px-3 py-2"><Money cents={m.income - m.spent} decimals={0} sign tone="auto" /></td>
+                  <td className="num px-3 py-2 text-muted">{m.income > 0 ? pct((m.income - m.spent) / m.income, { decimals: 0 }) : "—"}</td>
+                  <td className="px-4 py-2 text-left text-xs text-muted">
+                    {top ? (
+                      <>
+                        {names.get(top[0]) ?? "Uncategorized"} · <span data-private className="num">{money(top[1], { decimals: 0 })}</span>
+                      </>
+                    ) : (
+                      "—"
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </Card>
+  );
+}

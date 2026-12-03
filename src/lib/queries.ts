@@ -1,0 +1,44 @@
+import { useMutation, useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { api } from "./api";
+import type { CardSummary, Placement, AnalyticsCategory, AnalyticsMonth, PerfDay, Account, Category, Dashboard, InboxItem, Meta, NetWorthPoint, Portfolio, Rule, Settings, Trade, Transaction } from "./api";
+
+export const useMeta = () => useQuery({ queryKey: ["meta"], queryFn: () => api<Meta>("/meta"), refetchInterval: 60_000 });
+export const useDashboard = (month: string) =>
+  useQuery({ queryKey: ["dashboard", month], queryFn: () => api<Dashboard>(`/dashboard?month=${month}`), placeholderData: keepPreviousData });
+export const useAccounts = () => useQuery({ queryKey: ["accounts"], queryFn: () => api<Account[]>("/accounts") });
+export const useCategories = () => useQuery({ queryKey: ["categories"], queryFn: () => api<Category[]>("/categories"), staleTime: 60_000 });
+export const usePortfolio = () => useQuery({ queryKey: ["portfolio"], queryFn: () => api<Portfolio>("/portfolio") });
+export const useTrades = (symbol?: string) => useQuery({ queryKey: ["trades", symbol], queryFn: () => api<Trade[]>(`/trades${symbol ? `?symbol=${encodeURIComponent(symbol)}` : ""}`) });
+export const useNetWorth = () => useQuery({ queryKey: ["networth"], queryFn: () => api<{ daily: NetWorthPoint[]; monthly: NetWorthPoint[] }>("/networth/history") });
+export const useInbox = (status = "pending") => useQuery({ queryKey: ["inbox", status], queryFn: () => api<InboxItem[]>(`/inbox?status=${status}`) });
+export const useRules = () => useQuery({ queryKey: ["rules"], queryFn: () => api<Rule[]>("/rules") });
+export const useSettings = () => useQuery({ queryKey: ["settings"], queryFn: () => api<Settings>("/settings") });
+
+export function useTransactions(params: Record<string, string | number | undefined | null>) {
+  const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== "") as [string, string][]).toString();
+  return useQuery({ queryKey: ["transactions", qs], queryFn: () => api<Transaction[]>(`/transactions?${qs}`), placeholderData: keepPreviousData });
+}
+
+/**
+ * Wraps a write: shows errors as toasts and refreshes everything afterwards.
+ * Single-user app with small data — invalidating all queries is simpler and always correct.
+ */
+export function useAction<TArgs, TResult = unknown>(fn: (args: TArgs) => Promise<TResult>, opts: { success?: string | ((r: TResult, a: TArgs) => string | undefined) } = {}) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: fn,
+    onSuccess: (r, a) => {
+      qc.invalidateQueries();
+      const msg = typeof opts.success === "function" ? opts.success(r, a) : opts.success;
+      if (msg) toast.success(msg);
+    },
+    onError: (e) => toast.error((e as Error).message),
+  });
+}
+
+export const useAnalytics = () =>
+  useQuery({ queryKey: ["analytics"], queryFn: () => api<{ months: AnalyticsMonth[]; categories: AnalyticsCategory[] }>("/analytics/monthly") });
+export const useCards = () => useQuery({ queryKey: ["cards"], queryFn: () => api<CardSummary[]>("/cards") });
+export const usePlacements = () => useQuery({ queryKey: ["placements"], queryFn: () => api<Placement[]>("/placements") });
+export const usePerformance = () => useQuery({ queryKey: ["performance"], queryFn: () => api<{ days: PerfDay[]; rebuiltAt: string | null }>("/portfolio/performance") });

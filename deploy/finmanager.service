@@ -1,0 +1,26 @@
+# systemd unit for running without Docker.
+#   sudo cp deploy/finmanager.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now finmanager
+[Unit]
+Description=FinManager — personal financial command center
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=finmanager
+WorkingDirectory=/opt/finmanager
+EnvironmentFile=/opt/finmanager/.env
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node dist-server/index.js
+Restart=always
+RestartSec=5
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/finmanager/data
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
