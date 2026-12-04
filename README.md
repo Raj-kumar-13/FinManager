@@ -17,11 +17,12 @@ works with any base currency.
 ## Contents
 
 - [Features](#features)
-- [Quick start (Docker)](#quick-start-docker--recommended-for-247)
+- [Quick start (Docker)](#quick-start-docker--recommended-for-247) · [Connecting Ollama](#connecting-ollama)
 - [Everyday use](#everyday-use)
   - [Coming from Money Manager](#coming-from-money-manager)
   - [Credit cards & billing cycles](#credit-cards--billing-cycles)
   - [T-bills & fixed deposits](#t-bills--fixed-deposits)
+  - [Cash flow vs savings](#cash-flow-vs-savings)
   - [CPF contributions](#cpf-contributions)
   - [Investments & broker imports](#investments--broker-imports)
   - [Bank alert emails](#bank-alert-emails)
@@ -34,13 +35,13 @@ works with any base currency.
 
 | | |
 |---|---|
-| **Command Center** | Net worth, liquid cash, invested, savings rate; net-worth trajectory; month-to-date cash flow; allocation; action inbox; a **Coming up** strip for card bills due and T-bills / deposits maturing. |
-| **Cash flow** | Searchable **ledger** (default); a "where it went" spending pie that filters the ledger; a **calendar** of spend per day; **Monthly** and **Yearly** views with income-vs-spending bars, spending stacked by category, per-period pie breakdowns vs your average, and period tables. No budgets to maintain. |
+| **Command Center** | Net worth, liquid cash, invested, savings rate; net-worth trajectory; month-to-date cash flow (income, spent, **invested**, **savings**); allocation; action inbox; a **Coming up** strip for card bills due and T-bills / deposits maturing. |
+| **Cash flow** | Everyday income and spending only — investing is kept separate. Searchable **ledger** (default) with categories and **subcategories**; a "where it went" spending pie that filters the ledger and drills into subcategories; tap any account or card to see just its transactions (cards by **billing cycle**); a **calendar** of spend per day; **Monthly** and **Yearly** views with income-vs-spending bars, spending stacked by category, per-period pie breakdowns vs your average, and period tables. No budgets to maintain. |
 | **Portfolio** | Invested capital = what you **deposited into each investment app**. Value, profit and return per app and overall; profit split into unrealised, realised, dividends, T-bill/deposit interest and FX/fees. A **performance calendar** (daily / monthly / yearly P&L, time-weighted). Multi-broker, multi-currency holdings with live prices + FX (Yahoo Finance, no API key). |
 | **T-bills & deposits** | SGS T-bills (face value + cut-off yield → cost) and fixed deposits. Interest accrues daily into net worth, matures automatically, and rollovers reuse the payout. |
-| **Net Worth & Accounts** | Accounts by type, one-click reconciliation, daily snapshots, month-end table. **Credit cards** each have their own billing cycle with statement balance, amount due, due date, cycle spend and a one-tap *Pay*. |
+| **Net Worth & Accounts** | Accounts by type, one-click reconciliation, daily snapshots, month-end table. **Credit cards** each have their own billing cycle with statement balance, amount due, due date, cycle spend and a one-tap *Pay*, plus **cashback tracking** (monthly / per cycle / quarterly with spend tiers like UOB One). |
 | **CPF** | Contributions credited automatically on the 18th for last month's salary, worked out from your take-home pay (or a fixed amount). |
-| **Imports** | **Money Manager** Excel export, **IBKR / Moomoo** statements (trades with fees, dividends, deposits), bank CSV / PDF statements, and bank alert **emails** (IMAP or webhook). Every file import has a preview, mapping, de-duplication and one-click undo. |
+| **Imports** | **Money Manager** Excel export, **IBKR / Moomoo** statements (trades with fees, dividends, deposits), bank CSV / PDF statements, and bank alert **emails** (IMAP or webhook). Every file import has a preview where you can **edit or remove any row**, mapping, de-duplication and one-click undo. |
 | **Everywhere** | Quick add (`N`), command palette (`⌘K`), privacy blur (`H`), dark/light themes, installable PWA with offline read-only cache, optional **local AI analyst** (Ollama, nothing leaves your server). |
 
 <p>
@@ -73,10 +74,8 @@ On your phone, open the URL and use **Add to Home Screen** to install it as an a
 Optional extras:
 
 ```bash
-# Local AI (analyst drawer, odd-format emails, PDF statements) — uses an Ollama you already run.
-# In .env:  OLLAMA_URL=http://host.docker.internal:11434   (Ollama on the same machine)
-#      or:  OLLAMA_URL=http://<ollama-machine-ip>:11434     (another machine on your LAN)
-#           OLLAMA_MODEL=qwen3.5:4b                         (exact tag from `ollama list`)
+# Local AI (analyst drawer, odd-format emails, PDF statements) uses an Ollama you
+# already run — see "Connecting Ollama" below. Then:
 docker compose up -d
 
 # Automatic HTTPS with Caddy (set DOMAIN=… and COOKIE_SECURE=true in .env)
@@ -84,6 +83,27 @@ docker compose --profile https up -d
 ```
 
 To update: `git pull && docker compose up -d --build`.
+
+### Connecting Ollama
+
+FinManager doesn't bundle Ollama; point it at yours in `.env` and set
+`OLLAMA_MODEL` to the exact name from `ollama list` (e.g. `qwen3.5:4b`).
+
+| Your setup | In `.env` |
+|---|---|
+| Ollama **container on the same machine** (recommended) | `COMPOSE_FILE=docker-compose.yml:docker-compose.ollama-network.yml`<br>`OLLAMA_DOCKER_NETWORK=<its network>`<br>`OLLAMA_URL=http://<its container name>:11434` |
+| Ollama on the same machine with port 11434 published | `OLLAMA_URL=http://host.docker.internal:11434` |
+| Ollama on **another machine** | `OLLAMA_URL=http://<its LAN IP>:11434` (Ollama must listen on `0.0.0.0`: `OLLAMA_HOST=0.0.0.0`) |
+
+Find the container's network with
+`docker inspect <ollama-container> --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}'`.
+Optional: `OLLAMA_NUM_CTX=8192` for a bigger context window.
+
+After `docker compose up -d`, check **Settings → Local AI → Test connection**, or
+`docker logs finmanager | grep ollama`. The message says exactly what's wrong:
+connection refused (wrong address / port not published / Ollama only listening
+on localhost), host not found, timeout (firewall), or connected but the model
+name doesn't match one on the server.
 
 ---
 
@@ -100,17 +120,22 @@ and import into FinManager every month or so.
 3. Check the preview, which shows the date range, counts and duplicates. Then
    map each Money Manager account to a FinManager account (or *Create new*) and
    each category (or *Create*). Your choices are suggested from names.
-4. **Import.** Transfers between accounts are paired, and subcategories are kept
-   in the note. Rows you already imported are skipped, so overlapping exports are safe.
-   **Recent imports → Undo** reverses a whole import.
+   Money Manager subcategories become FinManager **subcategories** under the
+   category you pick (or choose "Just the category").
+4. **Review the rows.** Every row is listed with search and filters. Untick a row
+   to leave it out (it stays left out on future imports of the same file), or
+   edit its description or note. Edited rows are still recognised as duplicates later.
+5. **Import.** Transfers between accounts are paired. Rows you already imported are
+   skipped, so overlapping exports are safe. **Recent imports → Undo** reverses a whole import.
 
 Afterwards, use **Reconcile** on each account once (Net Worth page) so the
 balances match your bank.
 
 ### Credit cards & billing cycles
 
-Add each card as a **Credit card** account and set its **statement day**,
-**payment due day** and (optionally) **limit**. Each card then shows:
+Add each card as a **Credit card** account and set the day a **new cycle starts**
+(e.g. 7 → the cycle runs 7 Nov – 6 Dec), the **payment due day** and (optionally)
+the **limit**. Each card then shows:
 
 - **Statement balance**, what's **still due** after payments, and *Due in N days* / *Paid* / *Overdue*.
 - **This cycle so far**, plus when the current statement closes.
@@ -119,6 +144,25 @@ Add each card as a **Credit card** account and set its **statement day**,
 
 Purchases count as spending on the day you make them. Paying the bill is a
 transfer, so it never counts twice. Bills due soon appear on the Command Center.
+Tap a card to see its transactions **cycle by cycle** (spent, payments, purchases).
+
+#### Cashback
+
+On a card, **Set up cashback tracking** and pick how cashback is paid:
+
+- **Month / statement cycle** (e.g. MariBank): a base rate, plus bonus
+  categories that earn more.
+- **Quarter** (e.g. UOB One): **spend tiers** — "spend at least $600 every month
+  → x%, up to $y a quarter" — with a minimum number of purchases a month. The
+  highest tier you hit in *every* month of the quarter applies; miss a month and
+  that tier doesn't count. Choose which months the quarters start in.
+- **Bonus categories**: pick categories or subcategories (e.g. Food → GrabFood),
+  an extra rate and a cap, added on top of the base or instead of it.
+
+The card shows cashback so far, the tier you're on and each month's progress.
+When you add an expense, FinManager tells you if that card and category earn a
+bonus (and how much bonus is left), or which other card would. Templates fill
+in the structure only — enter the rates and caps from your card's current terms.
 
 ### T-bills & fixed deposits
 
@@ -135,6 +179,15 @@ as income and the payout stays in the account. A new T-bill is paid from that
 cash first, so **rolling over doesn't count as new money**, and only top-ups do.
 Early redemption is supported.
 
+**New money comes from**: pick the bank account you paid from, so it's recorded
+as a transfer (not spending), or leave it as *Not tracked here* for T-bills bought
+with CPF/SRS or that you just want to keep track of — your bank balances aren't touched.
+
+Already logged a T-bill purchase as an expense (e.g. from Money Manager)? Open the
+transaction and use **"This wasn't spending — it was money moved to another
+account"** to turn it into a transfer into your T-bills account. The T-bill then
+uses that cash first.
+
 ### CPF contributions
 
 **Settings → CPF contributions → Credit CPF automatically.** Just record your
@@ -150,11 +203,29 @@ month's contribution:
 Bonuses (additional wages) aren't included. Contributions only grow net worth
 unless you tick *count as income*.
 
+### Cash flow vs savings
+
+- **Spending** is everyday expenses. Card purchases count when you make them;
+  paying the card bill is a transfer, so it isn't counted again.
+- **Investing isn't spending.** Transfers into broker and T-bill accounts, and
+  expenses in a category marked *This is investing* (Settings → Categories), are
+  left out of spending and shown as **Invested** — part of what you saved.
+  Use the **Investing** filter in the ledger to see them.
+- **Saved** = income − spending; the Command Center splits it into *Invested* and
+  *Savings* (what stayed as cash).
+- Viewing **one account** (tap it on Net Worth) shows everything that moved its
+  balance — money in, money out, transfers included — and each transfer shows
+  where it came from or went to.
+
 ### Investments & broker imports
 
 - **Deposits** into a broker (Quick add → Transfer, or *Deposit* on the Portfolio
   page) are your invested capital. Profit = value − deposits.
 - **Trades**: log buys/sells/dividends with Quick add → Trade. No need to type fees.
+  To fix a trade (e.g. a wrong price from an import), open the holding on the
+  Portfolio page and use the pencil next to the trade.
+- **Currencies**: prices and average cost are shown in the stock's own currency
+  (e.g. US$), and every total is converted to your base currency (S$) at today's rates.
 - **Fees** come from importing your broker statement (**Inbox & Imports → Import
   files → Broker**). It fills in fees on trades you typed by hand. Alternatively,
   **Reconcile** the app's cash balance and the difference is booked as fees.

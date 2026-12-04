@@ -1,3 +1,4 @@
+import { ollamaStatus } from "./services/ollama.js";
 import { Hono } from "hono";
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
@@ -148,6 +149,11 @@ if (imapEnabled()) every(config.imap.pollMinutes, "imap", pollImap);
 
 serve({ fetch: app.fetch, port: config.port }, (info) => {
   console.log(`FinManager listening on http://localhost:${info.port}  (data: ${config.dataDir})`);
+  // Say up front whether the AI is usable, with the reason if not (shows in `docker logs finmanager`).
+  if (config.ollama.url)
+    void ollamaStatus().then((st) =>
+      st.error ? console.warn(`[ollama] ${st.error}`) : console.log(`[ollama] connected to ${st.url}, model ${st.model}`),
+    );
 });
 
 // A 24/7 server should log and keep going rather than die on a stray async error.

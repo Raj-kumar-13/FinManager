@@ -2,7 +2,7 @@ import { forwardRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type R
 import * as Dialog from "@radix-ui/react-dialog";
 import { clsx } from "clsx";
 import { ArrowDownRight, ArrowUpRight, LoaderCircle, Minus, X } from "lucide-react";
-import { money, pct } from "@/lib/format";
+import { money, moneyX, pct } from "@/lib/format";
 
 export const cx = clsx;
 
@@ -40,9 +40,12 @@ export function Money({
   tone,
   className,
   decimals,
+  explicit,
 }: {
   cents: number | null | undefined;
   currency?: string;
+  /** Always show which currency ("S$", "US$") instead of a bare "$". */
+  explicit?: boolean;
   compact?: boolean;
   sign?: boolean;
   tone?: "auto" | "pos" | "neg" | "muted";
@@ -52,7 +55,7 @@ export function Money({
   const t = tone === "auto" ? ((cents ?? 0) > 0 ? "pos" : (cents ?? 0) < 0 ? "neg" : undefined) : tone;
   return (
     <span data-private className={cx("num whitespace-nowrap", t === "pos" && "text-pos-fg", t === "neg" && "text-neg-fg", t === "muted" && "text-muted", className)}>
-      {money(cents, { currency, compact, sign, decimals })}
+      {(explicit ? moneyX : money)(cents, { currency, compact, sign, decimals })}
     </span>
   );
 }

@@ -7,14 +7,51 @@ export interface ChatMessage {
   content: string;
 }
 
-export async function ollamaStatus(): Promise<{ configured: boolean; reachable: boolean; model: string; models: string[] }> {
-  if (!ollamaEnabled()) return { configured: false, reachable: false, model: config.ollama.model, models: [] };
+/** Human-readable reason a request to Ollama failed (Node's fetch hides it in `cause`). */
+export function ollamaError(e: unknown): string {
+  const err = e as { name?: string; message?: string; cause?: { code?: string; message?: string } };
+  const where = config.ollama.url;
+  if (err?.name === "TimeoutError" || err?.name === "AbortError") return `No answer from ${where} within a few seconds (firewall, wrong address, or the server is asleep).`;
+  const code = err?.cause?.code;
+  if (code === "ECONNREFUSED")
+    return `Connection refused at ${where}. Ollama isn't listening there for this container — if Ollama runs in Docker on the same machine, publish its port (-p 11434:11434) or join its network (see README), and make sure it listens on 0.0.0.0 (OLLAMA_HOST=0.0.0.0).`;
+  if (code === "ENOTFOUND" || code === "EAI_AGAIN") return `Can't resolve the host in ${where}. Use an IP address, or a container name only if FinManager is on the same Docker network.`;
+  if (code === "EHOSTUNREACH" || code === "ENETUNREACH") return `Host unreachable: ${where}. Check the IP and that both machines are on the same network.`;
+  if (code === "ETIMEDOUT") return `Connection timed out to ${where} (firewall?).`;
+  return `${err?.message ?? String(e)}${err?.cause?.message ? ` (${err.cause.message})` : ""}`;
+}
+
+export interface OllamaStatus {
+  configured: boolean;
+  reachable: boolean;
+  url: string;
+  model: string;
+  models: string[];
+  /** The configured model exists on the server. */
+  modelFound: boolean;
+  error: string | null;
+}
+
+export async function ollamaStatus(): Promise<OllamaStatus> {
+  const base = { url: config.ollama.url, model: config.ollama.model, models: [] as string[], modelFound: false };
+  if (!ollamaEnabled()) return { ...base, configured: false, reachable: false, error: null };
   try {
-    const res = await fetch(`${config.ollama.url}/api/tags`, { signal: AbortSignal.timeout(3000) });
-    const json = (await res.json()) as { models?: { name: string }[] };
-    return { configured: true, reachable: res.ok, model: config.ollama.model, models: json.models?.map((m) => m.name) ?? [] };
-  } catch {
-    return { configured: true, reachable: false, model: config.ollama.model, models: [] };
+    const res = await fetch(`${config.ollama.url}/api/tags`, { signal: AbortSignal.timeout(4000) });
+    if (!res.ok) return { ...base, configured: true, reachable: false, error: `Ollama answered HTTP ${res.status} at ${config.ollama.url}/api/tags — is this really Ollama?` };
+    const json = (await res.json()) as { models?: { name: string; model?: string }[] };
+    const models = json.models?.map((m) => m.name) ?? [];
+    const want = config.ollama.model;
+    const modelFound = models.some((m) => m === want || m === `${want}:latest` || m.split(":")[0] === want);
+    return {
+      ...base,
+      configured: true,
+      reachable: true,
+      models,
+      modelFound,
+      error: modelFound ? null : `Connected, but the model "${want}" isn't on this Ollama. Set OLLAMA_MODEL to one of: ${models.join(", ") || "(none pulled yet)"}.`,
+    };
+  } catch (e) {
+    return { ...base, configured: true, reachable: false, error: ollamaError(e) };
   }
 }
 
@@ -44,7 +81,7 @@ export async function ollamaJSON<T>(system: string, user: string, timeoutMs = 12
       ],
     }),
   });
-  if (!res.ok) throw new Error(`Ollama HTTP ${res.status}: ${await res.text()}`);
+  if (!res.ok) throw new Error(`Ollama HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
   const json = (await res.json()) as { message?: { content?: string } };
   return JSON.parse(stripThinking(json.message?.content ?? "") || "{}") as T;
 }
@@ -58,7 +95,7 @@ export async function* ollamaStream(messages: ChatMessage[], signal?: AbortSigna
     signal,
     body: JSON.stringify({ model: config.ollama.model, stream: true, messages, ...common(0.3) }),
   });
-  if (!res.ok || !res.body) throw new Error(`Ollama HTTP ${res.status}`);
+  if (!res.ok || !res.body) throw new Error(`Ollama HTTP ${res.status}: ${(await res.text().catch(() => "")).slice(0, 300)}`);
   const decoder = new TextDecoder();
   let buf = "";
   let thinking = false; // inside an inline <think>…</think> block

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { db } from "../db.js";
 import { HttpError } from "./inbox.js";
-import { statementDate } from "./cards.js";
+import { closingDay, statementDate } from "./cards.js";
 import { today } from "./ledger.js";
 
 /**
@@ -376,11 +376,13 @@ export function cardCashback(card: CardRow, ref = today()) {
   if (!rules) return { ...base, current: null, history: [] as PeriodResult[], ytd: 0, ytdSpend: 0 };
 
   const c = compile(rules);
-  const current = periodFor(rules.period, card.statement_day, ref, 0, rules.quarterStartMonth);
+  // statement_day is the day a new cycle starts; periods work on the closing day.
+  const close = card.statement_day ? closingDay(card.statement_day) : null;
+  const current = periodFor(rules.period, close, ref, 0, rules.quarterStartMonth);
   const yearStart = `${ref.slice(0, 4)}-01-01`;
   const periods: Period[] = [current];
   for (let k = 1; k <= 24; k++) {
-    const p = periodFor(rules.period, card.statement_day, ref, k, rules.quarterStartMonth);
+    const p = periodFor(rules.period, close, ref, k, rules.quarterStartMonth);
     if (k > 4 && p.to < yearStart) break;
     periods.push(p);
   }

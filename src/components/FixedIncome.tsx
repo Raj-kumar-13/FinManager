@@ -188,6 +188,9 @@ function PlacementForm({ p, onDone }: { p?: Placement; onDone: () => void }) {
   const [paid, setPaid] = useState(p ? (p.principal / 100).toFixed(2) : "");
   const [back, setBack] = useState(p ? (p.maturity_value / 100).toFixed(2) : "");
   const [rate, setRate] = useState(p?.rate != null ? (p.rate * 100).toFixed(2) : "");
+  // Where new money for it comes from: one of your accounts, or "" = not tracked (CPF/SRS, someone else's money…).
+  const [fromId, setFromId] = useState<number | "">(p?.from_account_id ?? "");
+  const sources = accounts.filter((a) => !a.archived && ["checking", "savings", "cash"].includes(a.type));
   // Accounts may still be loading when the form opens — fill sensible defaults once they arrive.
   const [defaulted, setDefaulted] = useState(!!p);
   useEffect(() => {
@@ -221,7 +224,7 @@ function PlacementForm({ p, onDone }: { p?: Placement; onDone: () => void }) {
     async () => {
       let acct = accountId;
       if (acct === "new") acct = (await post<{ id: number }>("/accounts", { name: newName, institution: kind === "tbill" ? "CDP" : "", type: "fixed_income", currency: cur, color: "#14b8a6" })).id;
-      const body = { accountId: acct, kind, label, startDate: start, maturityDate: maturity, principal: paidC, maturityValue: backC, rate: rate ? Number(rate) / 100 : null, fromAccountId: p?.from_account_id ?? null, payoutAccountId: p?.payout_account_id ?? null };
+      const body = { accountId: acct, kind, label, startDate: start, maturityDate: maturity, principal: paidC, maturityValue: backC, rate: rate ? Number(rate) / 100 : null, fromAccountId: fromId || null, payoutAccountId: p?.payout_account_id ?? null };
       return p ? put(`/placements/${p.id}`, body) : post("/placements", body);
     },
     { success: p ? "Updated" : "Added — purchase booked" },
@@ -342,9 +345,27 @@ function PlacementForm({ p, onDone }: { p?: Placement; onDone: () => void }) {
           </>
         )}
       </div>
+      <Field
+        label="New money comes from"
+        hint={
+          fromId
+            ? "Recorded as a transfer from that account (so it isn't counted as spending)."
+            : "Not from a tracked account — e.g. CPF/SRS or a T-bill you just want to keep track of. Your bank balances aren't touched."
+        }
+      >
+        <Select value={fromId} onChange={(e) => setFromId(e.target.value ? Number(e.target.value) : "")}>
+          <option value="">Not tracked here / keep separate</option>
+          {sources.map((a) => (
+            <option key={a.id} value={a.id}>
+              {a.institution ? `${a.institution} · ` : ""}
+              {a.name}
+            </option>
+          ))}
+        </Select>
+      </Field>
       <p className="text-xs text-subtle">
-        Paid from cash already in {accountId === "new" ? newName : (holder?.name ?? "the account")} first (e.g. a matured T-bill you're rolling over); anything extra counts as new money
-        put in. At maturity the payout stays there, ready for the next one.
+        Cash already in {accountId === "new" ? newName : (holder?.name ?? "the account")} is used first (a matured T-bill you're rolling over, or money you moved in earlier); only the rest is new
+        money. At maturity the payout stays there, ready for the next one.
       </p>
       <div className="flex justify-end border-t border-border pt-4">
         <Button type="submit" variant="primary" loading={save.isPending} disabled={!paidC || !backC || (interest ?? -1) < 0 || maturity <= start || (accountId === "new" && !newName.trim())}>

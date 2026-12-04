@@ -106,6 +106,7 @@ portfolio.get("/portfolio", (c) => {
         deposits: a.netDeposits,
         kind: fixed ? ("fixed_income" as const) : ("brokerage" as const),
         cash: a.valueBase - holdingsValue,
+        cashNative: fixed ? null : a.cashBalance, // in the account's own currency
         holdings: holdingsValue,
         value: a.valueBase,
         profit,
@@ -158,10 +159,24 @@ const tradeSchema = z.object({
   assetClass: z.enum(ASSET_CLASSES).optional(),
 });
 
-portfolio.post("/trades", async (c) => {
-  const t = await body(c, tradeSchema);
-  if (t.type !== "dividend" && t.quantity <= 0) throw new HttpError(400, "Quantity must be greater than 0");
-  if (!db.prepare("SELECT 1 FROM accounts WHERE id = ?").get(t.accountId)) throw new HttpError(400, "Unknown account");
+type TradeInput = z.infer<typeof tradeSchema>;
+
+/** Replay a position with `t` in place (replacing trade `skipId` when editing): a backdated sell must not oversell. */
+function checkNoOversell(t: TradeInput, skipId?: number) {
+  const hist = db
+    .prepare("SELECT date, type, quantity FROM trades WHERE account_id = ? AND symbol = ? AND type != 'dividend' AND id != ? ORDER BY date, id")
+    .all(t.accountId, t.symbol, skipId ?? -1) as { date: string; type: string; quantity: number }[];
+  const mine = t.type === "dividend" ? [] : [{ date: t.date, type: t.type, quantity: t.quantity }];
+  const seq = [...hist.filter((x) => x.date <= t.date), ...mine, ...hist.filter((x) => x.date > t.date)];
+  let held = 0;
+  for (const x of seq) {
+    held += x.type === "buy" ? x.quantity : -x.quantity;
+    if (held < -1e-9) throw new HttpError(400, `That would sell more ${t.symbol} than you held on ${x.date}`);
+  }
+}
+
+/** Make sure the security exists (looked up online, else from what the user provided). */
+async function ensureSecurity(t: TradeInput) {
   const exists = db.prepare("SELECT 1 FROM securities WHERE symbol = ?").get(t.symbol);
   if (!exists) {
     let name = t.name ?? "",
@@ -188,24 +203,58 @@ portfolio.post("/trades", async (c) => {
       price == null ? 1 : 0,
     );
   }
-  if (t.type === "sell") {
-    // Replay this position's history with the new trade inserted at its date — a backdated sell must not oversell.
-    const hist = db
-      .prepare("SELECT date, type, quantity FROM trades WHERE account_id = ? AND symbol = ? AND type != 'dividend' ORDER BY date, id")
-      .all(t.accountId, t.symbol) as { date: string; type: string; quantity: number }[];
-    const seq = [...hist.filter((x) => x.date <= t.date), { date: t.date, type: "sell", quantity: t.quantity }, ...hist.filter((x) => x.date > t.date)];
-    let held = 0;
-    for (const x of seq) {
-      held += x.type === "buy" ? x.quantity : -x.quantity;
-      if (held < -1e-9) throw new HttpError(400, `That would sell more ${t.symbol} than you held on ${x.date}`);
-    }
-  }
+}
+
+function checkTrade(t: TradeInput) {
+  if (t.type !== "dividend" && t.quantity <= 0) throw new HttpError(400, "Quantity must be greater than 0");
+  if (!db.prepare("SELECT 1 FROM accounts WHERE id = ?").get(t.accountId)) throw new HttpError(400, "Unknown account");
+}
+
+portfolio.post("/trades", async (c) => {
+  const t = await body(c, tradeSchema);
+  checkTrade(t);
+  await ensureSecurity(t);
+  if (t.type === "sell") checkNoOversell(t);
   const info = db
     .prepare("INSERT INTO trades(date, account_id, symbol, type, quantity, price, fees, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
     .run(t.date, t.accountId, t.symbol, t.type, t.quantity, t.price, t.fees, t.note);
   takeSnapshot();
   scheduleRebuild(t.date);
   return c.json({ id: Number(info.lastInsertRowid) }, 201);
+});
+
+/** Fix a trade (e.g. an import got the price wrong). Cost basis and history are recalculated. */
+portfolio.patch("/trades/:id", async (c) => {
+  const id = idParam(c);
+  const old = db.prepare("SELECT date, account_id, symbol FROM trades WHERE id = ?").get(id) as { date: string; account_id: number; symbol: string } | undefined;
+  if (!old) throw new HttpError(404, "Trade not found");
+  const t = await body(c, tradeSchema);
+  checkTrade(t);
+  await ensureSecurity(t);
+  // The edited trade, and the position it left (if account/symbol changed), must both stay valid.
+  checkNoOversell(t, id);
+  if (old.account_id !== t.accountId || old.symbol !== t.symbol) {
+    const others = db.prepare("SELECT date, type, quantity FROM trades WHERE account_id = ? AND symbol = ? AND type != 'dividend' AND id != ? ORDER BY date, id").all(old.account_id, old.symbol, id) as { date: string; type: string; quantity: number }[];
+    let held = 0;
+    for (const x of others) {
+      held += x.type === "buy" ? x.quantity : -x.quantity;
+      if (held < -1e-9) throw new HttpError(400, `Moving this trade would leave ${old.symbol} oversold on ${x.date}`);
+    }
+  }
+  db.prepare("UPDATE trades SET date = ?, account_id = ?, symbol = ?, type = ?, quantity = ?, price = ?, fees = ?, note = ? WHERE id = ?").run(
+    t.date,
+    t.accountId,
+    t.symbol,
+    t.type,
+    t.type === "dividend" ? 0 : t.quantity,
+    t.price,
+    t.fees,
+    t.note,
+    id,
+  );
+  takeSnapshot();
+  scheduleRebuild(old.date < t.date ? old.date : t.date);
+  return c.json({ ok: true });
 });
 
 portfolio.delete("/trades/:id", (c) => {

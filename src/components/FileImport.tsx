@@ -252,8 +252,14 @@ export function MoneyManagerImport() {
           <div className="grid gap-4 md:gap-5 xl:grid-cols-2">
             <Card className="overflow-hidden">
               <CardHeader title="Accounts" subtitle="Where each Money Manager account's transactions should go" icon={<Wallet className="size-3.5" />} />
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[480px] text-sm">
+              <div>
+                <table className="w-full table-fixed text-sm">
+                  {/* Fits the screen: names wrap, pickers shrink — no sideways scrolling on phones. */}
+                  <colgroup>
+                    <col className="w-[40%]" />
+                    <col className="w-5" />
+                    <col />
+                  </colgroup>
                   <thead>
                     <tr className={tableHead}>
                       <Th>Money Manager</Th>
@@ -304,9 +310,15 @@ export function MoneyManagerImport() {
 
             <Card className="overflow-hidden">
               <CardHeader title="Categories" subtitle="Money Manager subcategories become FinManager subcategories under the category you pick" />
-              <div className="max-h-[520px] overflow-auto">
-                <table className="w-full min-w-[480px] text-sm">
-                  <thead className="sticky top-0 z-10 bg-surface">
+              <div>
+                <table className="w-full table-fixed text-sm">
+                  {/* Fits the screen: names wrap, pickers shrink — no sideways scrolling on phones. */}
+                  <colgroup>
+                    <col className="w-[40%]" />
+                    <col className="w-5" />
+                    <col />
+                  </colgroup>
+                  <thead>
                     <tr className={tableHead}>
                       <Th>Money Manager</Th>
                       <Th />

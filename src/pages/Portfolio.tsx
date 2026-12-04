@@ -1,13 +1,15 @@
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
-import { ArrowDownRight, ArrowUpRight, ChartLine, History, Plus, RefreshCw, Trash2, TriangleAlert } from "lucide-react";
-import { del, patch, post, type Holding, type InvestApp, type Portfolio as PortfolioData } from "@/lib/api";
+import { ArrowDownRight, ArrowUpRight, ChartLine, History, Pencil, Plus, RefreshCw, Trash2, TriangleAlert } from "lucide-react";
+import { del, patch, post, type Holding, type Trade, type Portfolio as PortfolioData } from "@/lib/api";
 import { useAction, usePerformance, usePortfolio, useTrades } from "@/lib/queries";
 import { useUI } from "@/lib/store";
-import { money, pct, price as fmtPrice, qty, relTime, shortDate } from "@/lib/format";
+import type { InvestAppX } from "@/lib/portfolioTypes";
+import { baseCurrency, currencySymbol, moneyX, pct, priceX, qty, relTime, shortDate } from "@/lib/format";
 import { Badge, Button, Card, CardHeader, Chip, EmptyState, Field, Input, Modal, Money, Segmented, Select, Skeleton, cx } from "@/components/ui";
 import { PerformanceCalendar } from "@/components/PerformanceCalendar";
 import { FixedIncomeCard } from "@/components/FixedIncome";
+import { TradeForm } from "@/components/QuickAdd";
 import { Donut, ValueVsCost, seriesColor } from "@/components/charts";
 
 type View = "ticker" | "account" | "class";
@@ -67,26 +69,26 @@ export default function Portfolio() {
       <section className="grid grid-cols-2 gap-3 lg:grid-cols-5">
         <Card className="col-span-2 bg-gradient-to-br from-accent/12 to-surface p-4 lg:col-span-1">
           <div className="text-xs font-medium text-muted">Total value ({p.baseCurrency})</div>
-          <Money cents={t.value} className="mt-2 block text-2xl font-semibold tracking-tight" />
+          <Money explicit cents={t.value} className="mt-2 block text-2xl font-semibold tracking-tight" />
           <div className="mt-1 flex items-center gap-1 text-xs">
             <Change cents={p.summary.dayChange} pct={p.summary.dayChangePct} /> <span className="text-subtle">today</span>
           </div>
         </Card>
         <Card className="p-4">
           <div className="text-xs font-medium text-muted">Invested capital</div>
-          <Money cents={t.deposits} className="mt-2 block text-xl font-semibold" />
+          <Money explicit cents={t.deposits} className="mt-2 block text-xl font-semibold" />
           <div className="mt-1 text-[11px] text-subtle">Net deposits into your apps</div>
         </Card>
         <Card className="p-4">
           <div className="text-xs font-medium text-muted">Total profit</div>
-          <Money cents={t.profit} sign tone="auto" className="mt-2 block text-xl font-semibold" />
+          <Money explicit cents={t.profit} sign tone="auto" className="mt-2 block text-xl font-semibold" />
           <div className="mt-1 text-xs">
             {t.profitPct != null ? <Change pct={t.profitPct} /> : <span className="text-subtle">—</span>} <span className="text-subtle">on deposits</span>
           </div>
         </Card>
         <Card className="p-4">
           <div className="text-xs font-medium text-muted">Uninvested cash</div>
-          <Money cents={t.cash} className="mt-2 block text-xl font-semibold" />
+          <Money explicit cents={t.cash} className="mt-2 block text-xl font-semibold" />
           <div className="mt-1 text-[11px] text-subtle">{t.value ? `${pct(t.cash / t.value)} of value` : "—"}</div>
         </Card>
         <Card className="col-span-2 p-4 lg:col-span-1">
@@ -130,7 +132,7 @@ export default function Portfolio() {
 
       <section className="grid gap-4 md:gap-5 2xl:grid-cols-[1.7fr_1fr]">
         <Card className="overflow-hidden">
-          <CardHeader title="By investment app" subtitle="What you put in, what it's worth now, and what you made" />
+          <CardHeader title="By investment app" subtitle={`What you put in, what it's worth now, and what you made · all in ${currencySymbol(p.baseCurrency)} at today's FX rates`} />
           <AppsTable apps={p.apps} totals={t} onDeposit={(id) => openQuickAdd({ tab: "transfer", toAccountId: id })} />
         </Card>
         <Card>
@@ -157,11 +159,11 @@ export default function Portfolio() {
 
       <section className="grid gap-4 md:gap-5 xl:grid-cols-[1.1fr_1.5fr]">
         <Card>
-          <CardHeader title="Allocation" subtitle={classFilter ? `Filtering holdings: ${classFilter}` : "Click a slice to filter holdings"} />
+          <CardHeader title="Allocation" subtitle={`${classFilter ? `Filtering holdings: ${classFilter}` : "Click a slice to filter holdings"} · in ${currencySymbol(p.baseCurrency)}`} />
           <div className="px-5 pb-5">{byClass.length ? <Donut data={byClass} selected={classFilter} onSelect={setClassFilter} centerLabel="Portfolio" /> : <EmptyChart />}</div>
         </Card>
         <Card>
-          <CardHeader title="Value vs net deposits" subtitle="The gap between the lines is your total profit" />
+          <CardHeader title="Value vs net deposits" subtitle={`The gap between the lines is your total profit · in ${currencySymbol(p.baseCurrency)}`} />
           <div className="px-3 pb-3">
             <ValueVsCost data={p.history} />
           </div>
@@ -202,11 +204,11 @@ export default function Portfolio() {
                   <th className="px-4 py-2.5 font-medium">Holding</th>
                   <th className="px-3 py-2.5 font-medium">Broker</th>
                   <th className="px-3 py-2.5 text-right font-medium">Shares</th>
-                  <th className="px-3 py-2.5 text-right font-medium">Avg cost</th>
-                  <th className="px-3 py-2.5 text-right font-medium">Price</th>
-                  <th className="px-3 py-2.5 text-right font-medium">Value ({p.baseCurrency})</th>
-                  <th className="px-3 py-2.5 text-right font-medium">Unrealised</th>
-                  <th className="px-3 py-2.5 text-right font-medium" title="Unrealised + realised + dividends">Total return</th>
+                  <th className="px-3 py-2.5 text-right font-medium" title="In the stock's own currency">Avg cost</th>
+                  <th className="px-3 py-2.5 text-right font-medium" title="In the stock's own currency">Price</th>
+                  <th className="px-3 py-2.5 text-right font-medium">Value ({currencySymbol(p.baseCurrency)})</th>
+                  <th className="px-3 py-2.5 text-right font-medium">Unrealised ({currencySymbol(p.baseCurrency)})</th>
+                  <th className="px-3 py-2.5 text-right font-medium" title="Unrealised + realised + dividends">Total return ({currencySymbol(p.baseCurrency)})</th>
                   <th className="w-36 px-3 py-2.5 font-medium">Weight</th>
                   <th className="px-3 py-2.5" />
                 </tr>
@@ -237,7 +239,7 @@ function Change({ cents, pct: p }: { cents?: number; pct: number }) {
   return (
     <span className={cx("num inline-flex items-center gap-0.5 font-medium", flat ? "text-muted" : up ? "text-pos-fg" : "text-neg-fg")}>
       {!flat && <Icon className="size-3.5" />}
-      {cents != null && <span data-private>{money(cents, { sign: true })}</span>}
+      {cents != null && <span data-private>{moneyX(cents, { sign: true })}</span>}
       {cents != null ? ` (${pct(p, { sign: true })})` : pct(p, { sign: true })}
     </span>
   );
@@ -256,13 +258,13 @@ function GroupRows({ label, rows, onOpen, onTrade }: { label: string; rows: Hold
             {label}
           </td>
           <td className="px-3 py-2 text-right text-xs font-semibold">
-            <Money cents={total} />
+            <Money explicit cents={total} />
           </td>
           <td className="px-3 py-2 text-right text-xs">
-            <Money cents={pl} sign tone="auto" /> <span className="num text-subtle">{pct(cost ? pl / cost : 0, { sign: true })}</span>
+            <Money explicit cents={pl} sign tone="auto" /> <span className="num text-subtle">{pct(cost ? pl / cost : 0, { sign: true })}</span>
           </td>
           <td className="px-3 py-2 text-right text-xs">
-            <Money cents={rows.reduce((s, h) => s + h.plBase + h.realizedBase + h.dividendsBase, 0)} sign tone="auto" />
+            <Money explicit cents={rows.reduce((s, h) => s + h.plBase + h.realizedBase + h.dividendsBase, 0)} sign tone="auto" />
           </td>
           <td colSpan={2} />
         </tr>
@@ -287,27 +289,32 @@ function GroupRows({ label, rows, onOpen, onTrade }: { label: string; rows: Hold
             <td className="num px-3 py-2.5 text-right" data-private>
               {qty(h.quantity)}
             </td>
-            <td className="num px-3 py-2.5 text-right text-muted">{fmtPrice(h.avgCost, h.currency)}</td>
+            <td className="num px-3 py-2.5 text-right text-muted">{priceX(h.avgCost, h.currency)}</td>
             <td className="px-3 py-2.5 text-right">
-              <div className="num">{fmtPrice(h.price, h.currency)}</div>
+              <div className="num">{priceX(h.price, h.currency)}</div>
               {day != null && <div className={cx("num text-[11px]", day > 0 ? "text-pos-fg" : day < 0 ? "text-neg-fg" : "text-subtle")}>{pct(day, { sign: true, decimals: 2 })}</div>}
             </td>
             <td className="px-3 py-2.5 text-right font-medium">
-              <Money cents={h.valueBase} />
+              <Money explicit cents={h.valueBase} />
+              {h.currency !== baseCurrency() && (
+                <div className="num text-[11px] font-normal text-subtle" data-private title={`${h.currency} value before conversion`}>
+                  {priceX(h.quantity * h.price, h.currency)}
+                </div>
+              )}
             </td>
             <td className="px-3 py-2.5 text-right">
-              <Money cents={h.plBase} sign tone="auto" />
+              <Money explicit cents={h.plBase} sign tone="auto" />
               <div className={cx("num text-[11px]", h.plPct > 0 ? "text-pos-fg" : h.plPct < 0 ? "text-neg-fg" : "text-subtle")}>
                 {h.plPct > 0 ? "▲" : h.plPct < 0 ? "▼" : ""} {pct(Math.abs(h.plPct))}
               </div>
             </td>
             <td className="px-3 py-2.5 text-right">
-              <Money cents={h.plBase + h.realizedBase + h.dividendsBase} sign tone="auto" />
+              <Money explicit cents={h.plBase + h.realizedBase + h.dividendsBase} sign tone="auto" />
               {(h.realizedBase !== 0 || h.dividendsBase !== 0) && (
                 <div className="text-[11px] text-subtle" data-private>
-                  {h.dividendsBase ? `${money(h.dividendsBase, { compact: true })} div` : ""}
+                  {h.dividendsBase ? `${moneyX(h.dividendsBase, { compact: true })} div` : ""}
                   {h.dividendsBase && h.realizedBase ? " · " : ""}
-                  {h.realizedBase ? `${money(h.realizedBase, { compact: true, sign: true })} sold` : ""}
+                  {h.realizedBase ? `${moneyX(h.realizedBase, { compact: true, sign: true })} sold` : ""}
                 </div>
               )}
             </td>
@@ -348,13 +355,22 @@ function HoldingDetail({ h, onTrade }: { h: Holding; onTrade: () => void }) {
   const save = useAction(() => patch(`/securities/${encodeURIComponent(h.symbol)}`, { assetClass: cls, sector, region, ...(manual ? { price: Number(manual) } : {}) }), { success: "Saved" });
   const autoPrice = useAction(() => patch(`/securities/${encodeURIComponent(h.symbol)}`, { manualPrice: false }), { success: "Switched to live prices — refresh to update" });
   const remove = useAction((id: number) => del(`/trades/${id}`), { success: "Trade deleted — cost basis recalculated" });
+  const [editing, setEditing] = useState<Trade | null>(null);
   return (
     <div className="space-y-5">
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <Mini label="Shares" value={<span data-private>{qty(h.quantity)}</span>} />
-        <Mini label="Avg cost" value={fmtPrice(h.avgCost, h.currency)} />
-        <Mini label="Value" value={<Money cents={h.valueBase} />} />
-        <Mini label="P&L" value={<Money cents={h.plBase} sign tone="auto" />} />
+        <Mini label="Avg cost" value={priceX(h.avgCost, h.currency)} />
+        <Mini
+          label="Value"
+          value={
+            <>
+              <Money explicit cents={h.valueBase} />
+              {h.currency !== baseCurrency() && <span className="ml-1.5 text-xs font-normal text-subtle">({priceX(h.quantity * h.price, h.currency)})</span>}
+            </>
+          }
+        />
+        <Mini label="P&L" value={<Money explicit cents={h.plBase} sign tone="auto" />} />
       </div>
       <div>
         <div className="mb-2 flex items-center justify-between">
@@ -373,12 +389,15 @@ function HoldingDetail({ h, onTrade }: { h: Holding; onTrade: () => void }) {
                     <Badge tone={t.type === "buy" ? "accent" : t.type === "sell" ? "warn" : "pos"}>{t.type}</Badge>
                   </td>
                   <td className="num px-3 py-2 text-right" data-private>
-                    {t.type === "dividend" ? "" : `${qty(t.quantity)} @ ${fmtPrice(t.price, t.currency)}`}
+                    {t.type === "dividend" ? "" : `${qty(t.quantity)} @ ${priceX(t.price, t.currency)}`}
                   </td>
                   <td className="num px-3 py-2 text-right" data-private>
-                    {fmtPrice(t.type === "dividend" ? t.price : t.quantity * t.price + t.fees, t.currency)}
+                    {priceX(t.type === "dividend" ? t.price : t.quantity * t.price + t.fees, t.currency)}
                   </td>
-                  <td className="w-10 px-2 py-2 text-right">
+                  <td className="w-20 px-2 py-2 text-right whitespace-nowrap">
+                    <Button size="icon" variant="ghost" className="size-7" aria-label="Edit trade" onClick={() => setEditing(t)}>
+                      <Pencil className="size-3.5" />
+                    </Button>
                     <Button
                       size="icon"
                       variant="ghost"
@@ -401,7 +420,11 @@ function HoldingDetail({ h, onTrade }: { h: Holding; onTrade: () => void }) {
             </tbody>
           </table>
         </div>
+        <p className="mt-1.5 text-[11px] text-subtle">Prices and amounts are in {h.currency}. Use the pencil to fix a trade an import got wrong (price, shares, fees or date).</p>
       </div>
+      <Modal open={!!editing} onOpenChange={(o) => !o && setEditing(null)} title={editing ? `Edit ${editing.type} · ${editing.symbol}` : ""} description="Cost basis, cash and history are recalculated">
+        {editing && <TradeForm trade={editing} onDone={() => setEditing(null)} />}
+      </Modal>
       <div className="grid gap-3 border-t border-border pt-4 sm:grid-cols-4">
         <Field label="Asset class">
           <Select value={cls} onChange={(e) => setCls(e.target.value)}>
@@ -450,7 +473,7 @@ function EmptyChart() {
 
 type Breakdown = PortfolioData["totals"];
 
-function AppsTable({ apps, totals, onDeposit }: { apps: InvestApp[]; totals: Breakdown; onDeposit: (id: number) => void }) {
+function AppsTable({ apps, totals, onDeposit }: { apps: InvestAppX[]; totals: Breakdown; onDeposit: (id: number) => void }) {
   if (!apps.length) return <div className="px-5 pb-6 text-sm text-subtle">Add a brokerage account (Net Worth → Add account) and log deposits into it.</div>;
   const maxValue = Math.max(...apps.map((a) => Math.max(a.value, a.deposits)), 1);
   return (
@@ -459,11 +482,11 @@ function AppsTable({ apps, totals, onDeposit }: { apps: InvestApp[]; totals: Bre
         <thead>
           <tr className="border-y border-border text-left text-[11px] font-medium tracking-wide text-subtle uppercase">
             <th className="px-4 py-2.5 font-medium">App</th>
-            <th className="px-3 py-2.5 text-right font-medium">Deposited</th>
-            <th className="px-3 py-2.5 text-right font-medium">Holdings</th>
-            <th className="px-3 py-2.5 text-right font-medium">Cash</th>
-            <th className="px-3 py-2.5 text-right font-medium">Value</th>
-            <th className="px-3 py-2.5 text-right font-medium">Profit</th>
+            <th className="px-3 py-2.5 text-right font-medium">Deposited ({currencySymbol()})</th>
+            <th className="px-3 py-2.5 text-right font-medium">Holdings ({currencySymbol()})</th>
+            <th className="px-3 py-2.5 text-right font-medium">Cash ({currencySymbol()})</th>
+            <th className="px-3 py-2.5 text-right font-medium">Value ({currencySymbol()})</th>
+            <th className="px-3 py-2.5 text-right font-medium">Profit ({currencySymbol()})</th>
             <th className="px-3 py-2.5" />
           </tr>
         </thead>
@@ -477,7 +500,8 @@ function AppsTable({ apps, totals, onDeposit }: { apps: InvestApp[]; totals: Bre
                     <div className="font-medium whitespace-nowrap">{a.name}</div>
                     <div className="text-[11px] text-subtle">
                       {a.institution ? `${a.institution} · ` : ""}
-                      {a.currency}
+                      {a.currency} account
+                      {a.currency !== baseCurrency() && a.cashNative != null && <span data-private> · {moneyX(a.cashNative, { currency: a.currency })} cash</span>}
                     </div>
                   </div>
                 </div>
@@ -490,19 +514,19 @@ function AppsTable({ apps, totals, onDeposit }: { apps: InvestApp[]; totals: Bre
                 </div>
               </td>
               <td className="px-3 py-2.5 text-right">
-                <Money cents={a.deposits} />
+                <Money explicit cents={a.deposits} />
               </td>
               <td className="px-3 py-2.5 text-right text-muted">
-                <Money cents={a.holdings} />
+                <Money explicit cents={a.holdings} />
               </td>
               <td className="px-3 py-2.5 text-right text-muted">
-                <Money cents={a.cash} />
+                <Money explicit cents={a.cash} />
               </td>
               <td className="px-3 py-2.5 text-right font-medium">
-                <Money cents={a.value} />
+                <Money explicit cents={a.value} />
               </td>
               <td className="px-3 py-2.5 text-right">
-                <Money cents={a.profit} sign tone="auto" />
+                <Money explicit cents={a.profit} sign tone="auto" />
                 <div className={cx("num text-[11px]", (a.profitPct ?? 0) > 0 ? "text-pos-fg" : (a.profitPct ?? 0) < 0 ? "text-neg-fg" : "text-subtle")}>{pct(a.profitPct, { sign: true })}</div>
               </td>
               <td className="px-3 py-2.5 text-right">
@@ -520,19 +544,19 @@ function AppsTable({ apps, totals, onDeposit }: { apps: InvestApp[]; totals: Bre
             <tr className="border-t border-border bg-surface-2/60 text-xs font-semibold">
               <td className="px-4 py-2.5">All apps</td>
               <td className="px-3 py-2.5 text-right">
-                <Money cents={totals.deposits} />
+                <Money explicit cents={totals.deposits} />
               </td>
               <td className="px-3 py-2.5 text-right">
-                <Money cents={totals.value - totals.cash} />
+                <Money explicit cents={totals.value - totals.cash} />
               </td>
               <td className="px-3 py-2.5 text-right">
-                <Money cents={totals.cash} />
+                <Money explicit cents={totals.cash} />
               </td>
               <td className="px-3 py-2.5 text-right">
-                <Money cents={totals.value} />
+                <Money explicit cents={totals.value} />
               </td>
               <td className="px-3 py-2.5 text-right">
-                <Money cents={totals.profit} sign tone="auto" />
+                <Money explicit cents={totals.profit} sign tone="auto" />
                 <div className="num text-[11px] font-normal text-muted">{pct(totals.profitPct, { sign: true })}</div>
               </td>
               <td />
@@ -563,7 +587,7 @@ function ProfitBreakdown({ b }: { b: Pick<Breakdown, "unrealized" | "realized" |
             <li key={x.key}>
               <div className="flex items-baseline justify-between gap-3 text-sm">
                 <span title={x.hint}>{x.label}</span>
-                <Money cents={v} sign tone="auto" className="font-medium" />
+                <Money explicit cents={v} sign tone="auto" className="font-medium" />
               </div>
               {/* diverging bar from the centre line */}
               <div className="mt-1 grid h-1.5 grid-cols-2 gap-px" aria-hidden>
@@ -577,12 +601,12 @@ function ProfitBreakdown({ b }: { b: Pick<Breakdown, "unrealized" | "realized" |
       <div className="mt-4 flex items-baseline justify-between border-t border-border pt-3">
         <span className="text-sm font-semibold">Total profit</span>
         <span className="text-right">
-          <Money cents={b.profit} sign tone="auto" className="text-lg font-semibold" />
+          <Money explicit cents={b.profit} sign tone="auto" className="text-lg font-semibold" />
           <span className="num ml-2 text-xs text-muted">{pct(b.profitPct, { sign: true })}</span>
         </span>
       </div>
       <div className="mt-1 text-xs text-subtle" data-private>
-        {money(b.value)} value − {money(b.deposits)} deposited
+        {moneyX(b.value)} value − {moneyX(b.deposits)} deposited
       </div>
     </div>
   );

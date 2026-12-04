@@ -1,0 +1,13 @@
+# Optional: put FinManager on the same Docker network as an Ollama container you already run,
+# so it can reach it by container name (e.g. OLLAMA_URL=http://ollama:11434) without publishing
+# Ollama's port. Enable it in .env:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.ollama-network.yml
+#   OLLAMA_DOCKER_NETWORK=<network>   # docker inspect <ollama-container> --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}'
+services:
+  finmanager:
+    networks: [default, ollama]
+
+networks:
+  ollama:
+    external: true
+    name: ${OLLAMA_DOCKER_NETWORK:?Set OLLAMA_DOCKER_NETWORK in .env to the network your Ollama container is on}

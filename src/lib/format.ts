@@ -42,6 +42,24 @@ export function price(n: number, currency: string) {
   return nf(currency, { decimals: n < 10 ? 3 : 2 }).format(n);
 }
 
+// Dollar currencies all render as a bare "$" with narrow symbols — say which one where it matters.
+const DOLLAR_PREFIX: Record<string, string> = { SGD: "S$", USD: "US$", HKD: "HK$", AUD: "A$", CAD: "C$", NZD: "NZ$", TWD: "NT$" };
+const explicitSymbol = (formatted: string, currency: string) => (DOLLAR_PREFIX[currency] ? formatted.replace("$", DOLLAR_PREFIX[currency]) : formatted);
+
+/** Like `money`, but never ambiguous: "S$1,234.56", "US$12.30", "€5.00". Defaults to the base currency. */
+export function moneyX(cents: number | null | undefined, opts: { currency?: string; compact?: boolean; decimals?: number; sign?: boolean } = {}) {
+  if (cents == null || Number.isNaN(cents)) return "—";
+  return explicitSymbol(money(cents, opts), opts.currency ?? BASE);
+}
+/** Like `price`, with an explicit currency symbol ("US$187.20"). */
+export function priceX(n: number, currency: string) {
+  return explicitSymbol(price(n, currency), currency);
+}
+/** "S$" / "US$" / "€" — the label used for a currency in column headers. */
+export function currencySymbol(currency: string = BASE) {
+  return DOLLAR_PREFIX[currency] ?? nf(currency, {}).formatToParts(0).find((p) => p.type === "currency")?.value ?? currency;
+}
+
 /** "1,234.5" / "1234.50" / "$12" → cents. */
 export function parseMoneyInput(s: string): number | null {
   const n = Number(s.replace(/[^\d.-]/g, ""));

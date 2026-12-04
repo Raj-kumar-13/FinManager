@@ -15,9 +15,9 @@ export const useInbox = (status = "pending") => useQuery({ queryKey: ["inbox", s
 export const useRules = () => useQuery({ queryKey: ["rules"], queryFn: () => api<Rule[]>("/rules") });
 export const useSettings = () => useQuery({ queryKey: ["settings"], queryFn: () => api<Settings>("/settings") });
 
-export function useTransactions(params: Record<string, string | number | undefined | null>) {
+export function useTransactions(params: Record<string, string | number | undefined | null>, enabled = true) {
   const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== "") as [string, string][]).toString();
-  return useQuery({ queryKey: ["transactions", qs], queryFn: () => api<Transaction[]>(`/transactions?${qs}`), placeholderData: keepPreviousData });
+  return useQuery({ queryKey: ["transactions", qs], queryFn: () => api<Transaction[]>(`/transactions?${qs}`), placeholderData: keepPreviousData, enabled });
 }
 
 /**

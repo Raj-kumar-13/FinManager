@@ -347,7 +347,7 @@ function AccountForm({ account, onDone }: { account?: Account; onDone: () => voi
       </div>
       {type === "credit_card" && (
         <div className="grid grid-cols-3 gap-3">
-          <Field label="Statement day" hint="Day the bill is generated">
+          <Field label="New cycle starts on" hint={statementDay ? `Cycle runs ${statementDay}th → ${Number(statementDay) <= 1 ? "end of month" : `${Number(statementDay) - 1}th next month`}` : "Day after the statement date"}>
             <Select value={statementDay} onChange={(e) => setStatementDay(e.target.value)}>
               <option value="">—</option>
               {DAYS.map((d) => (

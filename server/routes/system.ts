@@ -19,7 +19,7 @@ import {
   verifyPassword,
 } from "../auth.js";
 import { balanceSheet, cashflow, computeHoldings, currentMonth, monthBounds, securitiesMap, shiftMonth, spendByCategory } from "../services/ledger.js";
-import { ollamaStatus, ollamaStream, type ChatMessage } from "../services/ollama.js";
+import { ollamaError, ollamaStatus, ollamaStream, type ChatMessage } from "../services/ollama.js";
 import { isEmpty, rebackfillDemo, seedDefaults, seedDemo } from "../services/seed.js";
 import { takeSnapshot } from "../services/snapshots.js";
 import { HttpError } from "../services/inbox.js";
@@ -84,6 +84,9 @@ system.post("/auth/password", async (c) => {
   createSession(c);
   return c.json({ ok: true });
 });
+
+/** Re-check the Ollama connection (Settings → Local AI → Test connection). */
+system.get("/ai/status", async (c) => c.json(await ollamaStatus()));
 
 system.get("/settings", async (c) =>
   c.json({
@@ -205,7 +208,9 @@ ${financialContext()}`,
     try {
       for await (const chunk of ollamaStream([sys, ...messages], ctrl.signal)) await s.write(chunk);
     } catch (e) {
-      await s.write(`\n\n⚠️ ${(e as Error).message}`);
+      const msg = (e as Error).message?.startsWith("Ollama HTTP") ? (e as Error).message : ollamaError(e);
+      console.error(`[ai] ${msg}`);
+      await s.write(`\n\n⚠️ ${msg}`);
     }
   });
 });

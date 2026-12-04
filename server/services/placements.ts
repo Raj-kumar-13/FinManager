@@ -79,14 +79,16 @@ function idleCash(p: Placement) {
 function bookOpen(p: Placement) {
   const tid = crypto.randomUUID();
   const label = `${title(p)} purchase`;
+  // Reuse cash already sitting in the account first (rollovers, or money you moved in earlier);
+  // only the shortfall is new money — taken from `from_account_id` if set, else from outside FinManager.
+  const topUp = p.principal - Math.min(p.principal, idleCash(p));
+  if (topUp <= 0) return;
   if (p.from_account_id) {
-    ins().run(p.start_date, p.from_account_id, -p.principal, null, label, "transfer", tid, `placement:${p.id}:open-from`);
-    ins().run(p.start_date, p.account_id, p.principal, null, label, "transfer", tid, `placement:${p.id}:open`);
+    ins().run(p.start_date, p.from_account_id, -topUp, null, label, "transfer", tid, `placement:${p.id}:open-from`);
+    ins().run(p.start_date, p.account_id, topUp, null, label, "transfer", tid, `placement:${p.id}:open`);
     return;
   }
-  // No source account: reuse idle cash in the account first (rollovers); only the shortfall is new money in.
-  const topUp = p.principal - Math.min(p.principal, idleCash(p));
-  if (topUp > 0) ins().run(p.start_date, p.account_id, topUp, null, `${title(p)} — money in`, "transfer", tid, `placement:${p.id}:open`);
+  ins().run(p.start_date, p.account_id, topUp, null, `${title(p)} — money in`, "transfer", tid, `placement:${p.id}:open`);
 }
 
 function bookMaturity(p: Placement) {

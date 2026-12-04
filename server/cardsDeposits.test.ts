@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { db } from "./db.js";
-import { cardSummaries, dueDateFor, statementDate } from "./services/cards.js";
+import { cardSummaries, closingDay, dueDateFor, statementDate } from "./services/cards.js";
 import { accruedOn, createPlacement, deletePlacement, listPlacements, maturePlacement } from "./services/placements.js";
 import { accountValues } from "./services/ledger.js";
 
@@ -14,6 +14,14 @@ const tx = (date: string, account: number, amount: number, kind = "expense") =>
   db.prepare("INSERT INTO transactions(date, account_id, amount, merchant, kind) VALUES (?, ?, ?, 'x', ?)").run(date, account, amount, kind);
 
 describe("credit-card billing cycle dates", () => {
+  it("treats the statement day as the first day of a new cycle", () => {
+    const card = acct("zz-card-7", "credit_card", { statementDay: 7, dueDay: 25 });
+    const c = cardSummaries("2026-12-04").find((x) => x.id === card)!;
+    if (!c.configured) throw new Error("not configured");
+    expect(c.currentCycle).toMatchObject({ from: "2026-11-07", closes: "2026-12-06" });
+    expect(c.lastStatement).toMatchObject({ opened: "2026-10-07", closed: "2026-11-06" });
+    expect(closingDay(1)).toBe(31);
+  });
   it("finds the latest closed statement", () => {
     expect(statementDate(15, "2026-12-03")).toBe("2026-11-15");
     expect(statementDate(15, "2026-12-15")).toBe("2026-12-15");
@@ -28,7 +36,7 @@ describe("credit-card billing cycle dates", () => {
     expect(dueDateFor("2026-11-02", 2, 25)).toBe("2026-11-25"); // due day after → same month
   });
   it("computes amount due, payments and the open cycle", () => {
-    const card = acct("zz-card", "credit_card", { statementDay: 10, dueDay: 1, limit: 500000 });
+    const card = acct("zz-card", "credit_card", { statementDay: 11, dueDay: 1, limit: 500000 }); // new cycle on the 11th → closes on the 10th
     const bank = acct("zz-bank-3", "checking", { opening: 1_000_000 });
     tx("2026-10-20", card, -10000); // previous cycle → on the Nov 10 statement
     tx("2026-11-05", card, -5000);

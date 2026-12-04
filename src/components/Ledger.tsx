@@ -10,7 +10,8 @@ import { CategoryIcon, SOURCE_META } from "./icons";
 import { CategoryMenu, CategoryPicker } from "./CategoryPicker";
 import { CashbackHint } from "./CashbackHint";
 
-export function Ledger({ txs, loading, categories, onEdit, searching }: { txs?: Transaction[]; loading: boolean; categories: Category[]; onEdit: (t: Transaction) => void; searching: boolean }) {
+/** `netAll`: the per-day net includes transfers (viewing one account, where they move its balance). */
+export function Ledger({ txs, loading, categories, onEdit, searching, netAll }: { txs?: Transaction[]; loading: boolean; categories: Category[]; onEdit: (t: Transaction) => void; searching: boolean; netAll?: boolean }) {
   const groups = useMemo(() => {
     const m = new Map<string, Transaction[]>();
     for (const t of txs ?? []) m.set(t.date, [...(m.get(t.date) ?? []), t]);
@@ -35,7 +36,7 @@ export function Ledger({ txs, loading, categories, onEdit, searching }: { txs?: 
   return (
     <div>
       {groups.map(([date, rows]) => {
-        const net = rows.filter((r) => r.kind === "expense" || r.kind === "income").reduce((s, r) => s + r.amount, 0);
+        const net = rows.filter((r) => netAll || r.kind === "expense" || r.kind === "income").reduce((s, r) => s + r.amount, 0);
         return (
           <section key={date}>
             <div className="sticky top-0 z-10 flex items-center justify-between border-b border-border bg-surface/95 px-4 py-1.5 text-xs backdrop-blur">
@@ -74,6 +75,12 @@ function TxRow({ t, categories, onEdit }: { t: Transaction; categories: Category
             <src.icon className="size-3 shrink-0" aria-label={src.label} />
             {t.institution ? `${t.institution} · ` : ""}
             {t.account_name}
+            {t.kind === "transfer" && (
+              <span className="truncate text-muted">
+                {t.amount >= 0 ? " ← from " : " → to "}
+                {t.counter_account ?? "outside FinManager"}
+              </span>
+            )}
             {t.note && <span className="truncate">· {t.note}</span>}
           </span>
         </span>
@@ -199,6 +206,7 @@ export function TxEditor({ tx, onClose }: { tx: Transaction; onClose: () => void
       <Field label="Note">
         <Input value={note} onChange={(e) => setNote(e.target.value)} />
       </Field>
+      {(tx.kind === "expense" || tx.kind === "income") && <ConvertToTransfer tx={tx} onDone={onClose} />}
       <div className="flex items-center gap-2 border-t border-border pt-4">
         <Button type="button" variant="danger" onClick={remove}>
           <Trash2 className="size-4" /> Delete
@@ -209,5 +217,50 @@ export function TxEditor({ tx, onClose }: { tx: Transaction; onClose: () => void
         </Button>
       </div>
     </form>
+  );
+}
+
+/** "This wasn't spending" — move an expense/income into a transfer with another account (e.g. into T-bills). */
+function ConvertToTransfer({ tx, onDone }: { tx: Transaction; onDone: () => void }) {
+  const accounts = (useAccounts().data ?? []).filter((a) => a.id !== tx.account_id && !a.archived);
+  const [open, setOpen] = useState(false);
+  const [to, setTo] = useState<number | "">("");
+  const convert = useAction((toAccountId: number) => post(`/transactions/${tx.id}/to-transfer`, { toAccountId }), { success: "Changed to a transfer" });
+  const out = tx.amount < 0;
+  if (!open)
+    return (
+      <button type="button" onClick={() => setOpen(true)} className="text-xs font-medium text-accent-fg hover:underline">
+        {out ? "This wasn't spending — it was money moved to another account" : "This wasn't income — it came from another of my accounts"}
+      </button>
+    );
+  return (
+    <div className="space-y-2 rounded-xl border border-border bg-surface-2/50 p-3">
+      <div className="text-xs text-muted">
+        Turn it into a transfer {out ? "to" : "from"} one of your accounts — e.g. money placed into T-bills or a broker. It stops counting as {out ? "spending" : "income"}.
+      </div>
+      <div className="flex gap-2">
+        <Select value={to} onChange={(e) => setTo(e.target.value ? Number(e.target.value) : "")} className="flex-1">
+          <option value="">{out ? "Moved to…" : "Came from…"}</option>
+          {accounts.map((a) => (
+            <option key={a.id} value={a.id}>
+              {a.institution ? `${a.institution} · ` : ""}
+              {a.name}
+            </option>
+          ))}
+        </Select>
+        <Button
+          type="button"
+          variant="primary"
+          disabled={!to}
+          loading={convert.isPending}
+          onClick={async () => {
+            await convert.mutateAsync(Number(to));
+            onDone();
+          }}
+        >
+          Change
+        </Button>
+      </div>
+    </div>
   );
 }

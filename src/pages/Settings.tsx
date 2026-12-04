@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Bot, Database, PiggyBank, Download, KeyRound, LogOut, Monitor, Moon, Palette, Plus, Sun, Tags, Trash2, Zap } from "lucide-react";
-import { del, patch, post, type Category } from "@/lib/api";
+import { api, del, patch, post, type Category, type OllamaStatus } from "@/lib/api";
 import { useAction, useCategories, useSettings } from "@/lib/queries";
 import { useUI } from "@/lib/store";
 import { Badge, Button, Card, Field, Input, Modal, Segmented, Select, Skeleton, cx } from "@/components/ui";
@@ -26,14 +26,7 @@ export default function SettingsPage() {
         {!s ? (
           <Skeleton className="h-12" />
         ) : (
-          <div className="flex flex-wrap items-center gap-3 text-sm">
-            {s.ollama.configured ? s.ollama.reachable ? <Badge tone="pos">Reachable</Badge> : <Badge tone="neg">Unreachable</Badge> : <Badge>Not configured</Badge>}
-            <span className="text-muted">
-              Model <code className="rounded bg-surface-3 px-1">{s.ollama.model}</code>
-              {s.ollama.reachable && !s.ollama.models.some((m) => m.startsWith(s.ollama.model)) && <span className="ml-2 text-warn-fg">not pulled yet — run `ollama pull {s.ollama.model}`</span>}
-            </span>
-            {!s.ollama.configured && <span className="text-xs text-subtle">Set OLLAMA_URL in .env and restart.</span>}
-          </div>
+          <OllamaPanel initial={s.ollama} />
         )}
       </Section>
       <DataSection empty={s?.empty} dataDir={s?.dataDir} />
@@ -87,6 +80,48 @@ function Appearance() {
         </button>
       </div>
     </Section>
+  );
+}
+
+function OllamaPanel({ initial }: { initial: OllamaStatus }) {
+  const [st, setSt] = useState(initial);
+  const [testing, setTesting] = useState(false);
+  const test = async () => {
+    setTesting(true);
+    try {
+      setSt(await api<OllamaStatus>("/ai/status"));
+    } finally {
+      setTesting(false);
+    }
+  };
+  const ok = st.reachable && st.modelFound;
+  return (
+    <div className="space-y-2 text-sm">
+      <div className="flex flex-wrap items-center gap-3">
+        {!st.configured ? <Badge>Not configured</Badge> : ok ? <Badge tone="pos">Connected</Badge> : st.reachable ? <Badge tone="warn">Model missing</Badge> : <Badge tone="neg">Unreachable</Badge>}
+        <span className="text-muted">
+          Model <code className="rounded bg-surface-3 px-1">{st.model}</code>
+          {st.url && (
+            <>
+              {" "}
+              at <code className="rounded bg-surface-3 px-1">{st.url}</code>
+            </>
+          )}
+        </span>
+        {st.configured && (
+          <Button size="sm" onClick={test} loading={testing} className="ml-auto">
+            Test connection
+          </Button>
+        )}
+      </div>
+      {st.error && <p className="rounded-lg bg-neg/10 px-3 py-2 text-xs text-neg-fg">{st.error}</p>}
+      {st.reachable && st.models.length > 0 && <p className="text-xs text-subtle">Models on this server: {st.models.join(", ")}</p>}
+      {!st.configured && (
+        <p className="text-xs text-subtle">
+          Set <code>OLLAMA_URL</code> and <code>OLLAMA_MODEL</code> in <code>.env</code>, then <code>docker compose up -d</code>. See the README for running alongside an existing Ollama container.
+        </p>
+      )}
+    </div>
   );
 }
 

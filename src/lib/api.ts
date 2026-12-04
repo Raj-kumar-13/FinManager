@@ -161,6 +161,8 @@ export interface Transaction {
   /** Parent category name when the category is a subcategory. */
   category_parent: string | null;
   category_icon: string | null;
+  /** Transfers: the account on the other side (null = outside FinManager). */
+  counter_account: string | null;
 }
 
 export interface InboxItem {
@@ -272,6 +274,8 @@ export interface AnalyticsMonth {
   /** By leaf category, for drilling into a parent. */
   spendSub: Record<string, number>;
   earnSub: Record<string, number>;
+  /** Everyday view only: money moved into investments that month (part of what was saved). */
+  invested?: number;
 }
 export interface AnalyticsCategory {
   id: string;
@@ -344,11 +348,20 @@ export interface ParseResult {
   error?: string;
 }
 
+export interface OllamaStatus {
+  configured: boolean;
+  reachable: boolean;
+  url: string;
+  model: string;
+  models: string[];
+  modelFound: boolean;
+  error: string | null;
+}
 export interface Settings {
   baseCurrency: string;
   autoApprove: boolean;
   autoApproveThreshold: number;
-  ollama: { configured: boolean; reachable: boolean; model: string; models: string[] };
+  ollama: OllamaStatus;
   priceRefreshMinutes: number;
   ingestWebhook: boolean;
   imapConfigured: boolean;

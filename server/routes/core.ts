@@ -12,6 +12,7 @@ import {
   FLOW_ROW,
   fxRates,
   INVEST_ROW,
+  investedBetween,
   isMonth,
   learnMerchant,
   LIQUID_TYPES,
@@ -335,6 +336,11 @@ core.get("/transactions", (c) => {
     where.push("t.date BETWEEN @start AND @end");
     Object.assign(params, { start: b.start, end: b.end });
   }
+  // Explicit range (e.g. a credit-card billing cycle) instead of a calendar month.
+  if (!isMonth(q.month) && /^\d{4}-\d{2}-\d{2}$/.test(q.from ?? "") && /^\d{4}-\d{2}-\d{2}$/.test(q.to ?? "")) {
+    where.push("t.date BETWEEN @from AND @to");
+    Object.assign(params, { from: q.from, to: q.to });
+  }
   if (q.q) {
     where.push("(t.merchant LIKE @q OR t.note LIKE @q OR k.name LIKE @q OR kp.name LIKE @q)");
     params.q = `%${q.q}%`;
@@ -362,7 +368,9 @@ core.get("/transactions", (c) => {
   else if (q.flow === "1" && !q.accountId) where.push(`NOT ${INVEST_ROW}`);
   if (q.uncategorized === "1") where.push("t.category_id IS NULL AND t.kind IN ('expense','income')");
   const sql = `SELECT t.*, a.name account_name, a.currency, a.institution, k.name category_name, kp.name category_parent,
-      COALESCE(k.icon, kp.icon) category_icon
+      COALESCE(k.icon, kp.icon) category_icon,
+      CASE WHEN t.transfer_id IS NOT NULL THEN (SELECT oa.name FROM transactions o JOIN accounts oa ON oa.id = o.account_id
+        WHERE o.transfer_id = t.transfer_id AND o.id != t.id LIMIT 1) END counter_account
     FROM transactions t JOIN accounts a ON a.id = t.account_id LEFT JOIN categories k ON k.id = t.category_id
     LEFT JOIN categories kp ON kp.id = k.parent_id
     ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY t.date DESC, t.id DESC LIMIT ${Math.min(Number(q.limit) || 500, 2000)}`;
@@ -430,6 +438,41 @@ core.patch("/transactions/:id", async (c) => {
   const keys = Object.keys(map).filter((k) => map[k] !== undefined);
   if (keys.length) db.prepare(`UPDATE transactions SET ${keys.map((k) => `${k} = @${k}`).join(", ")} WHERE id = @id`).run({ ...Object.fromEntries(keys.map((k) => [k, map[k]])), id });
   if (p.categoryId) learnMerchant(p.merchant ?? cur.merchant, p.categoryId);
+  return c.json({ ok: true });
+});
+
+/**
+ * Turn an expense / income into a transfer with another account — e.g. a 20k "expense" that was really
+ * money moved into your T-bills account. The row keeps its date, text and import id (so re-imports
+ * still skip it); a matching row is added on the other account.
+ */
+core.post("/transactions/:id/to-transfer", async (c) => {
+  const id = idParam(c);
+  const p = await body(c, z.object({ toAccountId: z.number().int().positive(), toAmount: zCents.positive().optional() }));
+  const cur = db.prepare("SELECT t.*, a.currency FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE t.id = ?").get(id) as
+    | { id: number; date: string; account_id: number; amount: number; merchant: string; note: string; kind: string; transfer_id: string | null; currency: string }
+    | undefined;
+  if (!cur) throw new HttpError(404, "Transaction not found");
+  if (cur.kind !== "expense" && cur.kind !== "income") throw new HttpError(400, "Only expenses and income can be turned into a transfer");
+  if (p.toAccountId === cur.account_id) throw new HttpError(400, "Pick a different account");
+  const other = db.prepare("SELECT id, currency FROM accounts WHERE id = ?").get(p.toAccountId) as { id: number; currency: string } | undefined;
+  if (!other) throw new HttpError(400, "Account not found");
+  // Same currency: mirror the amount. Different: use what the user says arrived, else today's FX.
+  const fx = fxRates();
+  const mirrored = other.currency === cur.currency ? Math.abs(cur.amount) : Math.round(Math.abs(toBase(cur.amount, cur.currency, fx)) / (fx[other.currency] ?? 1));
+  const otherAmount = (p.toAmount ?? mirrored) * (cur.amount < 0 ? 1 : -1);
+  const tid = crypto.randomUUID();
+  db.transaction(() => {
+    db.prepare("UPDATE transactions SET kind = 'transfer', category_id = NULL, transfer_id = ? WHERE id = ?").run(tid, id);
+    db.prepare("INSERT INTO transactions(date, account_id, amount, category_id, merchant, note, kind, source, transfer_id) VALUES (?, ?, ?, NULL, ?, ?, 'transfer', 'manual', ?)").run(
+      cur.date,
+      other.id,
+      otherAmount,
+      cur.merchant || "Transfer",
+      cur.note,
+      tid,
+    );
+  })();
   return c.json({ ok: true });
 });
 
@@ -546,5 +589,11 @@ core.get("/analytics/monthly", (c) => {
     ...cats.map((k) => ({ id: String(k.id), name: k.name, icon: k.icon, group: k.group_name, kind: k.kind, parent: k.parent_id ? String(k.parent_id) : null, slot: ranked.indexOf(String(k.id)) })),
     { id: "none", name: "Uncategorized", icon: "circle", group: "Other", kind: "expense", parent: null, slot: ranked.indexOf("none") },
   ].map((k) => ({ ...k, slot: k.slot >= 0 && k.slot < 7 ? k.slot + 1 : 8 }));
+  // Everyday view: how much of each month's savings went into investments.
+  if (!scope.acc)
+    for (const m of months.values()) {
+      const b = monthBounds(m.month);
+      (m as M & { invested?: number }).invested = investedBetween(b.start, b.end);
+    }
   return c.json({ months: [...months.values()], categories });
 });

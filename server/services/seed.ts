@@ -1,5 +1,5 @@
 import { db, setSetting } from "../db.js";
-import { dueDateFor, statementDate } from "./cards.js";
+import { dueDateFor, closingDay, statementDate } from "./cards.js";
 import { createPlacement } from "./placements.js";
 import { bookCpf, saveCpfSettings } from "./cpf.js";
 import { dateRange, replayHistory } from "./history.js";
@@ -190,8 +190,8 @@ export function seedDemo() {
     const owedAt = db.prepare("SELECT COALESCE(-SUM(amount), 0) owed FROM transactions WHERE account_id = ? AND date <= ?");
     for (const [cardId, sd, dd, label] of [[A.citi, 24, 14, "Citi card payment"], [A.uobCard, 5, 28, "UOB card payment"]] as const) {
       for (let k = 13; k >= 0; k--) {
-        const closed = statementDate(sd, todayIso, k);
-        const payDay = new Date(`${dueDateFor(closed, sd, dd)}T12:00:00`);
+        const closed = statementDate(closingDay(sd), todayIso, k);
+        const payDay = new Date(`${dueDateFor(closed, closingDay(sd), dd)}T12:00:00`);
         payDay.setDate(payDay.getDate() - 3);
         if (payDay > todayD) continue;
         const owed = (owedAt.get(cardId, closed) as { owed: number }).owed;

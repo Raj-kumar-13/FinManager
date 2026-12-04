@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import type { PerfDay } from "@/lib/api";
-import { localToday, money, monthLabel, pct, shiftMonth } from "@/lib/format";
+import { localToday, money, moneyX, monthLabel, pct, shiftMonth } from "@/lib/format";
 import { Money, Segmented, cx } from "./ui";
 import { PnlBars } from "./charts";
 
@@ -84,7 +84,7 @@ export function PerformanceCalendar({ days }: { days: PerfDay[] }) {
             return (
               <div
                 key={date}
-                title={d ? `${date}: ${money(d.pnl, { sign: true })} (${pct(d.ret, { sign: true, decimals: 2 })})` : date}
+                title={d ? `${date}: ${moneyX(d.pnl, { sign: true })} (${pct(d.ret, { sign: true, decimals: 2 })})` : date}
                 className={cx("flex h-12 flex-col rounded-lg border p-1 sm:h-16 sm:p-1.5", future ? "border-transparent opacity-30" : "border-border", date === today && "ring-1 ring-accent")}
                 style={{ background: d ? tint(d.pnl, maxAbs) : undefined }}
               >
@@ -104,10 +104,10 @@ export function PerformanceCalendar({ days }: { days: PerfDay[] }) {
         {best && worst && md.length > 1 && (
           <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-xs text-muted">
             <span>
-              Best day: <b className="text-fg">{best.date.slice(8)}</b> <Money cents={best.pnl} sign tone="auto" />
+              Best day: <b className="text-fg">{best.date.slice(8)}</b> <Money explicit cents={best.pnl} sign tone="auto" />
             </span>
             <span>
-              Worst day: <b className="text-fg">{worst.date.slice(8)}</b> <Money cents={worst.pnl} sign tone="auto" />
+              Worst day: <b className="text-fg">{worst.date.slice(8)}</b> <Money explicit cents={worst.pnl} sign tone="auto" />
             </span>
             <span>
               Up days: <b className="text-fg">{md.filter((d) => d.pnl > 0).length}</b> / {md.filter((d) => d.pnl !== 0).length}
@@ -162,7 +162,7 @@ export function PerformanceCalendar({ days }: { days: PerfDay[] }) {
         />
         {header}
         <div className="ml-auto text-right">
-          <Money cents={total.pnl} sign tone="auto" className="text-lg font-semibold" />
+          <Money explicit cents={total.pnl} sign tone="auto" className="text-lg font-semibold" />
           <div className={cx("num text-xs", (total.ret ?? 0) > 0 ? "text-pos-fg" : (total.ret ?? 0) < 0 ? "text-neg-fg" : "text-muted")}>{pct(total.ret, { sign: true, decimals: 2 })} time-weighted</div>
         </div>
       </div>
@@ -202,7 +202,7 @@ function PeriodCell({ label, agg, maxAbs, future, onClick }: { label: string; ag
       <span className="text-xs font-medium text-muted">{label}</span>
       {has ? (
         <span className="mt-auto">
-          <Money cents={agg.pnl} sign tone="auto" compact className="block text-sm font-semibold" />
+          <Money explicit cents={agg.pnl} sign tone="auto" compact className="block text-sm font-semibold" />
           <span className="num text-[11px] text-muted">{pct(agg.ret, { sign: true, decimals: 1 })}</span>
         </span>
       ) : (

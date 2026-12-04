@@ -2,10 +2,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { ArrowRight, Check } from "lucide-react";
-import { api, del, post, type Account, type Transaction } from "@/lib/api";
+import { api, del, patch, post, type Account, type Trade, type Transaction } from "@/lib/api";
 import { useAccounts, useAction, useCategories } from "@/lib/queries";
 import { useUI } from "@/lib/store";
-import { addDays, localToday, money, parseMoneyInput, price as fmtPrice } from "@/lib/format";
+import { ACCOUNT_TYPE_LABEL, addDays, localToday, money, parseMoneyInput, priceX as fmtPrice } from "@/lib/format";
 import { Button, Field, Input, Modal, Segmented, Select, cx } from "./ui";
 import { CategoryPicker, categoryLabel } from "./CategoryPicker";
 import { CashbackHint } from "./CashbackHint";
@@ -241,6 +241,17 @@ function TxForm({ kind, onDone }: { kind: "expense" | "income"; onDone: () => vo
 
 const OUTSIDE = -1;
 
+/** "DBS · Multiplier" — or just the name when there's no institution (never blank). */
+const accountLabel = (a: Account) => (a.institution?.trim() ? `${a.institution.trim()} · ${a.name}` : a.name);
+const TRANSFER_GROUPS: [string, string[]][] = [
+  ["Bank & cash", ["checking", "savings", "cash"]],
+  ["Credit cards", ["credit_card"]],
+  ["Investment apps", ["brokerage"]],
+  [ACCOUNT_TYPE_LABEL.fixed_income ?? "T-bills & deposits", ["fixed_income"]],
+  ["Retirement (CPF / SRS)", ["retirement"]],
+  ["Loans & other", ["loan", "property", "other"]],
+];
+
 function TransferForm({ onDone }: { onDone: () => void }) {
   const accounts = useAccounts().data ?? [];
   const preset = useUI().quickAdd ?? {};
@@ -270,13 +281,19 @@ function TransferForm({ onDone }: { onDone: () => void }) {
       <option value="" disabled>
         Choose…
       </option>
-      {accounts
-        .filter((a) => a.id !== exclude)
-        .map((a) => (
-          <option key={a.id} value={a.id}>
-            {a.name}
-          </option>
-        ))}
+      {/* Grouped by type so e.g. "T-bills & deposits" accounts are easy to find. */}
+      {TRANSFER_GROUPS.map(([label, types]) => {
+        const list = accounts.filter((a) => a.id !== exclude && types.includes(a.type));
+        return list.length ? (
+          <optgroup key={label} label={label}>
+            {list.map((a) => (
+              <option key={a.id} value={a.id}>
+                {accountLabel(a)}
+              </option>
+            ))}
+          </optgroup>
+        ) : null;
+      })}
       {exclude !== OUTSIDE && <option value={OUTSIDE}>Outside FinManager</option>}
     </>
   );
@@ -325,15 +342,20 @@ function TransferForm({ onDone }: { onDone: () => void }) {
   );
 }
 
-function TradeForm({ onDone }: { onDone: () => void }) {
+/** Log a trade — or, with `trade`, fix an existing one (e.g. an import got the price wrong). */
+export function TradeForm({ onDone, trade }: { onDone: () => void; trade?: Trade }) {
   const { quickAdd } = useUI();
-  const accounts = (useAccounts().data ?? []).filter((a) => a.type === "brokerage" || a.type === "retirement");
-  const [accountId, setAccountId] = useState<number | undefined>(quickAdd?.accountId);
-  const [symbol, setSymbol] = useState(quickAdd?.symbol ?? "");
-  const [type, setType] = useState<"buy" | "sell" | "dividend">(quickAdd?.tradeType ?? "buy");
-  const [quantity, setQuantity] = useState("");
-  const [px, setPx] = useState("");
-  const [date, setDate] = useState(localToday());
+  const all = useAccounts().data;
+  // Broker / retirement accounts, plus any account that already holds trades.
+  const accounts = useMemo(() => (all ?? []).filter((a) => a.type === "brokerage" || a.type === "retirement" || (a.isInvestment && a.type !== "fixed_income") || a.id === trade?.account_id), [all, trade]);
+  const [accountId, setAccountId] = useState<number | undefined>(trade?.account_id ?? quickAdd?.accountId);
+  const [symbol, setSymbol] = useState(trade?.symbol ?? quickAdd?.symbol ?? "");
+  const [type, setType] = useState<"buy" | "sell" | "dividend">(trade?.type ?? quickAdd?.tradeType ?? "buy");
+  const [quantity, setQuantity] = useState(trade && trade.type !== "dividend" ? String(trade.quantity) : "");
+  const [px, setPx] = useState(trade ? String(trade.price) : "");
+  const [fees, setFees] = useState(trade?.fees ? String(trade.fees) : "");
+  const [note, setNote] = useState(trade?.note ?? "");
+  const [date, setDate] = useState(trade?.date ?? localToday());
   const [currency, setCurrency] = useState("");
   const [debounced, setDebounced] = useState(symbol);
   useEffect(() => {
@@ -341,7 +363,7 @@ function TradeForm({ onDone }: { onDone: () => void }) {
     return () => clearTimeout(t);
   }, [symbol]);
   useEffect(() => {
-    if (!accountId && accounts.length) setAccountId(accounts[0].id);
+    if ((!accountId || !accounts.some((a) => a.id === accountId)) && accounts.length) setAccountId(accounts[0].id);
   }, [accounts, accountId]);
 
   const lookup = useQuery({
@@ -357,21 +379,23 @@ function TradeForm({ onDone }: { onDone: () => void }) {
 
   const total = useMemo(() => (Number(quantity) || 0) * (Number(px) || 0), [quantity, px]);
   const cur = lookup.data?.currency ?? currency;
-  const save = useAction(
-    () =>
-      post("/trades", {
-        date,
-        accountId,
-        symbol: symbol.trim().toUpperCase(),
-        type,
-        quantity: type === "dividend" ? 0 : Number(quantity),
-        price: Number(px),
-        fees: 0, // fees come from broker statement imports; reconciling cash covers the rest
-        currency: cur || undefined,
-      }),
-    { success: () => `${type === "buy" ? "Bought" : type === "sell" ? "Sold" : "Dividend from"} ${symbol.toUpperCase()} — cost basis updated` },
-  );
+  const payload = () => ({
+    date,
+    accountId,
+    symbol: symbol.trim().toUpperCase(),
+    type,
+    quantity: type === "dividend" ? 0 : Number(quantity),
+    price: Number(px),
+    // New trades: fees come from broker statement imports. Editing keeps / fixes what's there.
+    fees: trade ? Number(fees) || 0 : 0,
+    note: trade ? note : undefined,
+    currency: cur || undefined,
+  });
+  const save = useAction(() => (trade ? patch(`/trades/${trade.id}`, payload()) : post("/trades", payload())), {
+    success: () => (trade ? `Trade updated — cost basis recalculated` : `${type === "buy" ? "Bought" : type === "sell" ? "Sold" : "Dividend from"} ${symbol.toUpperCase()} — cost basis updated`),
+  });
 
+  if (!all) return <p className="py-6 text-center text-sm text-muted">Loading accounts…</p>;
   if (!accounts.length) return <p className="py-6 text-center text-sm text-muted">Add a brokerage account first (Net Worth → Add account → Brokerage).</p>;
   return (
     <form
@@ -400,7 +424,7 @@ function TradeForm({ onDone }: { onDone: () => void }) {
           <Select value={accountId ?? ""} onChange={(e) => setAccountId(Number(e.target.value))}>
             {accounts.map((a) => (
               <option key={a.id} value={a.id}>
-                {a.institution ?? a.name}
+                {accountLabel(a)}
               </option>
             ))}
           </Select>
@@ -425,10 +449,20 @@ function TradeForm({ onDone }: { onDone: () => void }) {
           </Field>
         </div>
       )}
+      {trade && (
+        <div className="grid grid-cols-2 gap-3">
+          <Field label={`Fees${cur ? ` (${cur})` : ""}`}>
+            <Input inputMode="decimal" value={fees} onChange={(e) => setFees(e.target.value)} className="num" placeholder="0" />
+          </Field>
+          <Field label="Note">
+            <Input value={note} onChange={(e) => setNote(e.target.value)} />
+          </Field>
+        </div>
+      )}
       <DateChips value={date} onChange={setDate} />
-      <p className="text-xs text-subtle">No need to enter fees. Import your IBKR / Moomoo statement to bring them in, or reconcile the app's cash balance on Net Worth.</p>
+      {!trade && <p className="text-xs text-subtle">No need to enter fees. Import your IBKR / Moomoo statement to bring them in, or reconcile the app's cash balance on Net Worth.</p>}
       <Button type="submit" variant="primary" size="lg" className="w-full" loading={save.isPending} disabled={!symbol || !accountId || !Number(px) || (type !== "dividend" && !Number(quantity))}>
-        {type === "buy" ? "Log buy" : type === "sell" ? "Log sell" : "Log dividend"}
+        {trade ? "Save trade" : type === "buy" ? "Log buy" : type === "sell" ? "Log sell" : "Log dividend"}
         {type !== "dividend" && total > 0 && cur ? ` · ${fmtPrice(total, cur)}` : ""}
       </Button>
     </form>

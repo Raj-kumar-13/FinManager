@@ -2,7 +2,8 @@ import { db } from "../db.js";
 import { today } from "./ledger.js";
 
 /**
- * Credit-card billing cycles. A statement "closes" on `statement_day` (clamped to short months);
+ * Credit-card billing cycles. `statement_day` is the day a NEW cycle starts (e.g. 7 → cycles run
+ * 7 Nov – 6 Dec), so a statement closes the day before it (`closingDay`, clamped to short months);
  * spending after that date belongs to the next statement. The bill for a statement is due on
  * the next `due_day` after it closes.
  */
@@ -15,6 +16,9 @@ function onDay(y: number, m: number, day: number) {
 }
 const addDays = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 const daysBetween = (a: string, b: string) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);
+
+/** The day a statement closes for a card whose cycle starts on `cycleStartDay` (1 → end of the previous month). */
+export const closingDay = (cycleStartDay: number) => (cycleStartDay <= 1 ? 31 : cycleStartDay - 1);
 
 /** Statement closing date `back` cycles before the latest one on or before `ref`. */
 export function statementDate(statementDay: number, ref: string, back = 0) {
@@ -67,10 +71,11 @@ export function cardSummaries(ref = today()) {
     };
     if (!c.statement_day || !c.due_day) return { ...base, configured: false as const };
 
-    const closed = statementDate(c.statement_day, ref);
-    const prevClosed = statementDate(c.statement_day, ref, 1);
-    const nextClose = statementDate(c.statement_day, addDays(closed, 40)); // the one after `closed`
-    const due = dueDateFor(closed, c.statement_day, c.due_day);
+    const sd = closingDay(c.statement_day);
+    const closed = statementDate(sd, ref);
+    const prevClosed = statementDate(sd, ref, 1);
+    const nextClose = statementDate(sd, addDays(closed, 40)); // the one after `closed`
+    const due = dueDateFor(closed, sd, c.due_day);
     const statementBalance = -(c.opening_balance + one(balanceAt, c.id, closed));
     const paidSince = one(paymentsBetween, c.id, closed, ref);
     const amountDue = Math.max(0, statementBalance - paidSince);
@@ -80,8 +85,8 @@ export function cardSummaries(ref = today()) {
     // Spending per statement for the last 6 closed statements (oldest first) + the open cycle.
     const history = [];
     for (let k = 5; k >= 0; k--) {
-      const end = statementDate(c.statement_day, ref, k);
-      const start = statementDate(c.statement_day, ref, k + 1);
+      const end = statementDate(sd, ref, k);
+      const start = statementDate(sd, ref, k + 1);
       history.push({ closes: end, spent: (spendBetween.get(c.id, start, end) as { s: number }).s, open: false });
     }
     history.push({ closes: nextClose, spent: cycle.s, open: true });

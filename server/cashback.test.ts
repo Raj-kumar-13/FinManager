@@ -80,7 +80,7 @@ describe("cashback", () => {
   });
 
   it("statement-cycle card: merchant keywords and an overall cap", () => {
-    const c = card("cb-cycle", 10);
+    const c = card("cb-cycle", 11); // new cycle on the 11th → closes on the 10th
     saveRewards(c, rules({ period: "cycle", baseRate: 0, capPerPeriod: 500, bonus: [{ name: "Rides", categoryIds: [], merchantKeywords: ["grab"], rate: 0.1 }] }));
     tx(c, "2026-11-10", -1000, null, "Grab ride"); // closes with the 10 Nov statement
     tx(c, "2026-11-12", -3000, null, "Grab ride");
