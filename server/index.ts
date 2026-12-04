@@ -20,6 +20,7 @@ import { inbox, emailSchema } from "./routes/inbox.js";
 import { auth, system } from "./routes/system.js";
 import { fileImports } from "./routes/fileImports.js";
 import { cardsDeposits } from "./routes/cardsDeposits.js";
+import { cashback } from "./routes/cashback.js";
 import { matureDue } from "./services/placements.js";
 import { bookCpf } from "./services/cpf.js";
 import { body } from "./routes/util.js";
@@ -96,6 +97,7 @@ api.route("/", inbox);
 api.route("/", system);
 api.route("/", fileImports);
 api.route("/", cardsDeposits);
+api.route("/", cashback);
 app.route("/api", api);
 app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));
 

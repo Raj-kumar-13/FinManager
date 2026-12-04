@@ -1,5 +1,37 @@
 // Request/response shapes for /api/import/{moneymanager,broker}/* and /api/imports.
 
+/** Per-row review status: "skipped" = you removed it in an earlier import (stays out unless restored). */
+export type RowStatus = "new" | "duplicate" | "skipped";
+/** Per-row review choices sent on commit, keyed by row id. `skip: false` restores a previously removed row. */
+export interface RowOverride {
+  skip?: boolean;
+  merchant?: string;
+  note?: string;
+}
+export type Overrides = Record<string, RowOverride>;
+
+export interface MMRow {
+  id: string;
+  status: RowStatus;
+  kind: "expense" | "income" | "transfer" | "adjustment";
+  date: string;
+  account: string;
+  toAccount: string;
+  amount: number;
+  currency: string;
+  category: string;
+  subcategory: string;
+  description: string;
+  /** Text it will be imported with (editable). */
+  merchant: string;
+  note: string;
+}
+export interface MMSubcategory {
+  key: string; // kind|Category|Subcategory
+  name: string;
+  rows: number;
+  suggestion: number | null;
+}
 export interface MMPreview {
   format: "moneymanager";
   filename: string;
@@ -7,33 +39,29 @@ export interface MMPreview {
   total: number;
   skipped: number;
   duplicates: number;
+  previouslyRemoved: number;
   counts: { expense: number; income: number; transfer: number; adjustment: number };
   dateRange: { from: string; to: string } | null;
   accounts: { name: string; rows: number; currency: string; guessedType: string; suggestion: number | null }[];
-  categories: { key: string; name: string; kind: "expense" | "income"; rows: number; subcategories: string[]; suggestion: number | null }[];
-  sample: {
-    kind: "expense" | "income" | "transfer" | "adjustment";
-    date: string;
-    account: string;
-    toAccount: string;
-    amount: number;
-    currency: string;
-    category: string;
-    subcategory: string;
-    note: string;
-    description: string;
-  }[];
+  categories: { key: string; name: string; kind: "expense" | "income"; rows: number; subcategories: MMSubcategory[]; suggestion: number | null }[];
+  rows: MMRow[];
 }
 
 export type MMAccountTarget = number | { create: { name: string; type: string; currency: string } } | null;
+/** number = that category · "create" = new subcategory under the mapped parent · "parent" = parent only, subcategory kept in the note. */
+export type MMSubTarget = number | "create" | "parent";
 export interface MMMapping {
   accountMap: Record<string, MMAccountTarget>;
   categoryMap: Record<string, number | "create" | null>;
+  subcategoryMap: Record<string, MMSubTarget>;
+  overrides: Overrides;
 }
 export interface MMCommitResult {
   batchId: string;
   inserted: { expense: number; income: number; transfer: number; adjustment: number };
   duplicates: number;
+  removed: number;
+  edited: number;
   skippedUnmapped: number;
   createdAccounts: number[];
   createdCategories: number[];
@@ -44,6 +72,10 @@ export type BrokerRecord =
   | { kind: "trade"; date: string; symbol: string; name: string; market: string; currency: string; side: "buy" | "sell"; quantity: number; price: number; fees: number }
   | { kind: "dividend"; date: string; symbol: string; name: string; market: string; currency: string; amount: number; tax: number }
   | { kind: "cash"; cashKind: "deposit" | "fee" | "interest"; date: string; currency: string; amount: number; description: string };
+/** "fees" = matches a trade you typed by hand; importing fills in its fees. */
+export type BrokerRowStatus = "new" | "fees" | "duplicate" | "skipped";
+/** `merchant` = ledger label for cash rows (editable); `note` applies to every row. */
+export type BrokerRow = BrokerRecord & { id: string; status: BrokerRowStatus; merchant: string; note: string };
 
 export interface BrokerPreview {
   format: BrokerFormat;
@@ -52,12 +84,13 @@ export interface BrokerPreview {
   total: number;
   counts: { buys: number; sells: number; dividends: number; deposits: number; fees: number; interest: number };
   duplicates: number;
+  previouslyRemoved: number;
   feesUpdatable: number;
   feeTotals: { currency: string; amount: number }[];
   skipped: { reason: string; count: number }[];
   dateRange: { from: string; to: string } | null;
   symbols: { raw: string; suggested: string; name: string; currency: string; count: number; known: boolean }[];
-  sample: BrokerRecord[];
+  rows: BrokerRow[];
 }
 export interface BrokerCommitResult {
   batchId: string;
@@ -66,6 +99,7 @@ export interface BrokerCommitResult {
   cash: number;
   duplicates: number;
   feesUpdated: number;
+  removed: number;
 }
 
 export interface ImportBatch {

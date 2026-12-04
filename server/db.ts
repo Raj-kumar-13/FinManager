@@ -211,6 +211,23 @@ const migrations: string[] = [
   ALTER TABLE trades ADD COLUMN external_id TEXT;
   CREATE INDEX trades_external ON trades(external_id);
   `,
+  /* 3 — subcategories, credit-card cashback rules */ `
+  -- One level of nesting: a category with parent_id is a subcategory (e.g. Travel → Flights).
+  ALTER TABLE categories ADD COLUMN parent_id INTEGER REFERENCES categories(id) ON DELETE SET NULL;
+  CREATE INDEX categories_parent ON categories(parent_id);
+  -- Credit cards: cashback / rewards rules as JSON (see server/services/cashback.ts).
+  ALTER TABLE accounts ADD COLUMN rewards TEXT;
+  -- Import rows the user removed in a preview; re-importing the same file skips them silently.
+  CREATE TABLE import_skips (
+    external_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  -- Expense categories that are really investing (e.g. "Stocks" logged in Money Manager):
+  -- kept out of spending and counted as money invested instead.
+  ALTER TABLE categories ADD COLUMN investing INTEGER NOT NULL DEFAULT 0;
+  UPDATE categories SET investing = 1 WHERE kind = 'expense' AND (lower(name) LIKE '%invest%' OR lower(name) LIKE '%stock%' OR lower(name) LIKE '%shares%');
+  `,
 ];
 
 export function migrate() {

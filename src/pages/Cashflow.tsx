@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { ChevronLeft, ChevronRight, Plus, Search, X } from "lucide-react";
 import type { AnalyticsCategory, AnalyticsMonth, Transaction } from "@/lib/api";
-import { useAnalytics, useCategories, useTransactions } from "@/lib/queries";
+import { useAccounts, useAnalytics, useCategories, useTransactions } from "@/lib/queries";
 import { useUI } from "@/lib/store";
 import { byYear, stackRow, stackSeries, sumCategories } from "@/lib/analytics";
 import { localToday, monthLabel, money, pct, shiftMonth } from "@/lib/format";
@@ -12,13 +12,13 @@ import { SpendingBreakdown } from "@/components/SpendingBreakdown";
 import { Ledger, TxEditor } from "@/components/Ledger";
 import { CashCalendar } from "@/components/CashCalendar";
 
-function CalendarView() {
+function CalendarView({ accountId }: { accountId?: number }) {
   const { month } = useUI();
   const categories = useCategories().data ?? [];
   const [editing, setEditing] = useState<Transaction | null>(null);
   return (
     <>
-      <CashCalendar month={month} categories={categories} onEdit={setEditing} />
+      <CashCalendar month={month} categories={categories} onEdit={setEditing} accountId={accountId} />
       <Modal open={!!editing} onOpenChange={(o) => !o && setEditing(null)} title="Edit transaction">
         {editing && <TxEditor tx={editing} onClose={() => setEditing(null)} />}
       </Modal>
@@ -27,10 +27,10 @@ function CalendarView() {
 }
 
 type View = "transactions" | "calendar" | "monthly" | "yearly";
-type Filter = "all" | "expense" | "income" | "transfer" | "uncategorized" | "email";
+type Filter = "all" | "expense" | "income" | "transfer" | "uncategorized" | "email" | "investing";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const emptyMonth = (month: string): AnalyticsMonth => ({ month, income: 0, spent: 0, spend: {}, earn: {} });
+const emptyMonth = (month: string): AnalyticsMonth => ({ month, income: 0, spent: 0, spend: {}, earn: {}, spendSub: {}, earnSub: {} });
 
 export default function Cashflow() {
   const [params, setParams] = useSearchParams();
@@ -41,7 +41,15 @@ export default function Cashflow() {
     else next.set("view", v);
     setParams(next, { replace: true });
   };
-  const analytics = useAnalytics();
+  // ?account=ID — everything on one account or card (opened by tapping it on Net Worth).
+  const accountId = Number(params.get("account")) || undefined;
+  const account = useAccounts().data?.find((a) => a.id === accountId);
+  const clearAccount = () => {
+    const next = new URLSearchParams(params);
+    next.delete("account");
+    setParams(next, { replace: true });
+  };
+  const analytics = useAnalytics(accountId);
   const months = analytics.data?.months ?? [];
   const categories = analytics.data?.categories ?? [];
   // Income categories get colour slots by their own ranking (spending slots are ranked by spend).
@@ -64,8 +72,24 @@ export default function Cashflow() {
           { value: "yearly", label: "Yearly" },
         ]}
       />
-      {view === "transactions" && <TransactionsView months={months} categories={categories} incomeCats={incomeCats} loading={analytics.isLoading} />}
-      {view === "calendar" && <CalendarView />}
+      {accountId && (
+        <div className="flex items-center gap-3 rounded-2xl border border-accent/40 bg-accent/8 px-4 py-2.5 text-sm">
+          <span className="size-2.5 shrink-0 rounded-full" style={{ background: account?.color ?? "var(--color-accent)" }} />
+          <span className="min-w-0 flex-1 truncate">
+            Only <span className="font-semibold">{account?.name ?? "this account"}</span>
+            {account?.institution ? <span className="text-muted"> · {account.institution}</span> : null}
+            <span className="hidden text-muted sm:inline"> — all income and spending on it</span>
+          </span>
+          <Link to="/networth" className="hidden text-xs font-medium text-accent-fg hover:underline sm:inline">
+            Accounts
+          </Link>
+          <Button size="sm" variant="ghost" onClick={clearAccount} aria-label="Show all accounts">
+            <X className="size-3.5" /> All accounts
+          </Button>
+        </div>
+      )}
+      {view === "transactions" && <TransactionsView key={accountId ?? "all"} accountId={accountId} months={months} categories={categories} incomeCats={incomeCats} loading={analytics.isLoading} />}
+      {view === "calendar" && <CalendarView accountId={accountId} />}
       {view === "monthly" && <MonthlyView months={months} categories={categories} incomeCats={incomeCats} loading={analytics.isLoading} />}
       {view === "yearly" && <YearlyView months={months} categories={categories} incomeCats={incomeCats} loading={analytics.isLoading} />}
     </div>
@@ -107,7 +131,7 @@ function PeriodStats({ cur, prev, prevLabel, days }: { cur: AnalyticsMonth; prev
 }
 
 // ── Transactions (default) ────────────────────────────────────────────────
-function TransactionsView({ months, categories, incomeCats, loading }: ViewProps) {
+function TransactionsView({ months, categories, incomeCats, loading, accountId }: ViewProps & { accountId?: number }) {
   const { month, openQuickAdd } = useUI();
   const [params, setParams] = useSearchParams();
   const [search, setSearch] = useState(params.get("q") ?? "");
@@ -136,9 +160,13 @@ function TransactionsView({ months, categories, incomeCats, loading }: ViewProps
     uncategorized: categoryId === "none" || filter === "uncategorized" ? 1 : undefined,
     kind: filter === "expense" || filter === "income" || filter === "transfer" ? filter : undefined,
     source: filter === "email" ? "email" : undefined,
+    accountId,
+    // Investing (broker / T-bill accounts and deposits into them) is kept out of cash flow.
+    flow: 1,
+    investing: filter === "investing" ? 1 : undefined,
   });
   const allCats = useCategories().data ?? [];
-  const uncategorizedCount = useTransactions({ month, uncategorized: 1 }).data?.length ?? 0;
+  const uncategorizedCount = useTransactions({ month, uncategorized: 1, accountId, flow: 1 }).data?.length ?? 0;
 
   const cur = months.find((m) => m.month === month) ?? emptyMonth(month);
   const prev = months.find((m) => m.month === shiftMonth(month, -1));
@@ -183,6 +211,7 @@ function TransactionsView({ months, categories, incomeCats, loading }: ViewProps
             ) : (
               <SpendingBreakdown
                 totals={mode === "spend" ? cur.spend : cur.earn}
+                subTotals={mode === "spend" ? cur.spendSub : cur.earnSub}
                 categories={mode === "spend" ? categories : incomeCats}
                 selected={categoryId}
                 onSelect={setCategoryId}
@@ -216,6 +245,7 @@ function TransactionsView({ months, categories, incomeCats, loading }: ViewProps
                   ["transfer", "Transfers"],
                   ["uncategorized", "Uncategorized"],
                   ["email", "From email"],
+                  ...(accountId ? [] : [["investing", "Investing"]]),
                 ] as [Filter, string][]
               ).map(([v, l]) => (
                 <Chip key={v} active={filter === v} onClick={() => setFilter(v)} count={v === "uncategorized" ? uncategorizedCount : undefined} tone="warn">
@@ -322,7 +352,7 @@ function MonthlyView({ months, categories, incomeCats, loading }: ViewProps) {
           }
         />
         <div className="px-4 pb-5">
-          <SpendingBreakdown totals={mode === "spend" ? sel.spend : sel.earn} categories={mode === "spend" ? categories : incomeCats} average={average} averageLabel="12-mo avg" centerLabel={mode === "spend" ? "Spent" : "Earned"} layout="side" />
+          <SpendingBreakdown totals={mode === "spend" ? sel.spend : sel.earn} subTotals={mode === "spend" ? sel.spendSub : sel.earnSub} categories={mode === "spend" ? categories : incomeCats} average={average} averageLabel="12-mo avg" centerLabel={mode === "spend" ? "Spent" : "Earned"} layout="side" />
         </div>
       </Card>
 

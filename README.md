@@ -70,13 +70,14 @@ lives in `./data/finmanager.db`. Schema upgrades run automatically on start.
 
 On your phone, open the URL and use **Add to Home Screen** to install it as an app.
 
-Optional profiles:
+Optional extras:
 
 ```bash
-# Local AI (analyst drawer, odd-format emails, PDF statements)
-docker compose --profile ai up -d
-docker exec finmanager-ollama ollama pull llama3.1:8b
-#   …and set OLLAMA_URL=http://ollama:11434 in .env, then `docker compose up -d`
+# Local AI (analyst drawer, odd-format emails, PDF statements) — uses an Ollama you already run.
+# In .env:  OLLAMA_URL=http://host.docker.internal:11434   (Ollama on the same machine)
+#      or:  OLLAMA_URL=http://<ollama-machine-ip>:11434     (another machine on your LAN)
+#           OLLAMA_MODEL=qwen3.5:4b                         (exact tag from `ollama list`)
+docker compose up -d
 
 # Automatic HTTPS with Caddy (set DOMAIN=… and COOKIE_SECURE=true in .env)
 docker compose --profile https up -d

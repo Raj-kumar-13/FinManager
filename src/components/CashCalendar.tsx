@@ -11,9 +11,9 @@ type Day = { date: string; income: number; spent: number; count: number };
 const short = (c: number) => (Math.abs(c) < 1_000_00 ? money(c, { decimals: 0 }) : money(c, { compact: true }));
 
 /** Money-Manager-style month calendar: spending (and income) per day; tap a day for its transactions. */
-export function CashCalendar({ month, categories, onEdit }: { month: string; categories: Category[]; onEdit: (t: Transaction) => void }) {
-  const q = useQuery({ queryKey: ["daily", month], queryFn: () => api<{ days: Day[] }>(`/analytics/daily?month=${month}`) });
-  const txs = useTransactions({ month });
+export function CashCalendar({ month, categories, onEdit, accountId }: { month: string; categories: Category[]; onEdit: (t: Transaction) => void; accountId?: number }) {
+  const q = useQuery({ queryKey: ["daily", month, accountId ?? "all"], queryFn: () => api<{ days: Day[] }>(`/analytics/daily?month=${month}${accountId ? `&accountId=${accountId}` : ""}`) });
+  const txs = useTransactions({ month, accountId, flow: 1 });
   const today = localToday();
   const [picked, setPicked] = useState<string | null>(null);
   const byDate = useMemo(() => new Map((q.data?.days ?? []).map((d) => [d.date, d])), [q.data]);

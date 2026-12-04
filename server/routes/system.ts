@@ -170,7 +170,7 @@ function financialContext() {
     const cf = cashflow(start, end);
     const spend = [...spendByCategory(start, end).entries()].sort((a, b) => b[1] - a[1]);
     lines.push(
-      `${m}${i === 0 ? " (month to date)" : ""}: income ${fmt(cf.income)}, spent ${fmt(cf.spent)}. By category: ` +
+      `${m}${i === 0 ? " (month to date)" : ""}: income ${fmt(cf.income)}, spent ${fmt(cf.spent)}, invested ${fmt(cf.invested)} (saved = income − spent; investing is not spending). By category: ` +
         spend.map(([id, v]) => `${id ? cats.get(id)?.name : "Uncategorized"} ${fmt(v)}`).join(", "),
     );
   }

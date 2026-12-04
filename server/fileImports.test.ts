@@ -127,6 +127,108 @@ describe("Money Manager import", () => {
   });
 });
 
+describe("Money Manager review: edit, remove, subcategories", () => {
+  // Distinct dates / names so these rows never collide with other tests' external ids.
+  const ROWS = [
+    ["01/07/2025 08:00:00", "zz-OCBC", "Travel", "Flight", "Scoot", 320, "Expense", "SIN-BKK", 320, "SGD", 320],
+    ["02/07/2025 09:00:00", "zz-OCBC", "Travel", "Hotel", "Agoda", 410, "Expense", "", 410, "SGD", 410],
+    ["03/07/2025 10:00:00", "zz-OCBC", "Travel", "Taxi", "Grab", 18, "Expense", "", 18, "SGD", 18],
+    ["04/07/2025 11:00:00", "zz-OCBC", "Food", "", "Kopitiam", 5, "Expense", "", 5, "SGD", 5],
+    ["05/07/2025 12:00:00", "zz-OCBC", "zz-Wallet", "", "Top up", 50, "Transfer-Out", "", 50, "SGD", 50],
+    ["05/07/2025 12:00:00", "zz-Wallet", "zz-OCBC", "", "Top up", 50, "Transfer-In", "", 50, "SGD", 50],
+  ];
+  let ocbc: number, wallet: number, travel: number, hotel: number;
+  const rows = () => readTable(mmXlsx(ROWS), "rev.xlsx");
+  beforeAll(() => {
+    ocbc = account("zz-OCBC", "checking");
+    wallet = account("zz-Wallet", "cash");
+    travel = category("zz-Travel");
+    hotel = Number(db.prepare("INSERT INTO categories(name, kind, parent_id) VALUES ('Hotel', 'expense', ?)").run(travel).lastInsertRowid);
+  });
+  const base = () => ({ accountMap: { "zz-OCBC": ocbc, "zz-Wallet": wallet }, categoryMap: { "expense|Travel": travel, "expense|Food": category("Food") } });
+
+  it("previews every row with a stable id, status and subcategory suggestions", () => {
+    const p = previewMoneyManager(rows(), "rev.xlsx");
+    expect(p.rows).toHaveLength(5); // the transfer pair is one row
+    expect(p.rows.every((r) => r.status === "new" && r.id.startsWith("mm:"))).toBe(true);
+    expect(p.rows.find((r) => r.kind === "transfer")).toMatchObject({ account: "zz-OCBC", toAccount: "zz-Wallet", merchant: "Top up" });
+    expect(p.rows.find((r) => r.subcategory === "Flight")).toMatchObject({ merchant: "Scoot", note: "SIN-BKK" });
+    const t = p.categories.find((c) => c.name === "Travel")!;
+    expect(t.suggestion).toBe(travel);
+    expect(Object.fromEntries(t.subcategories.map((s) => [s.name, s.suggestion]))).toEqual({ Flight: null, Hotel: hotel, Taxi: null });
+  });
+
+  it("applies edits and removals, remembers removals, and keeps dedup on edited rows", () => {
+    const p = previewMoneyManager(rows(), "rev.xlsx");
+    const id = (pred: (r: (typeof p.rows)[number]) => boolean) => p.rows.find(pred)!.id;
+    const flight = id((r) => r.subcategory === "Flight"),
+      taxi = id((r) => r.subcategory === "Taxi"),
+      transfer = id((r) => r.kind === "transfer"),
+      food = id((r) => r.category === "Food");
+    const r = commitMoneyManager(rows(), "rev.xlsx", {
+      ...base(),
+      subcategoryMap: { "expense|Travel|Flight": "create", "expense|Travel|Hotel": hotel, "expense|Travel|Taxi": "parent" },
+      overrides: { [flight]: { merchant: "  Scoot   TR 612 ", note: "Bangkok trip" }, [transfer]: { skip: true }, [food]: { skip: true } },
+    });
+    expect(r).toMatchObject({ inserted: { expense: 3, income: 0, transfer: 0, adjustment: 0 }, removed: 2, edited: 1 });
+    // The removed transfer pair: neither leg landed.
+    expect(db.prepare("SELECT COUNT(*) n FROM transactions WHERE external_id = ?").get(transfer)).toEqual({ n: 0 });
+
+    const got = db.prepare("SELECT t.merchant, t.note, c.name cat, c.parent_id FROM transactions t LEFT JOIN categories c ON c.id = t.category_id WHERE t.import_batch = ? ORDER BY t.date").all(r.batchId);
+    expect(got).toEqual([
+      { merchant: "Scoot TR 612", note: "Bangkok trip", cat: "Flight", parent_id: travel },
+      { merchant: "Agoda", note: "", cat: "Hotel", parent_id: travel },
+      { merchant: "Grab", note: "Taxi", cat: "zz-Travel", parent_id: null }, // "use parent only" keeps the subcategory in the note
+    ]);
+    expect(r.createdCategories).toHaveLength(1);
+    const flightCat = r.createdCategories[0];
+    expect(db.prepare("SELECT group_name, kind FROM categories WHERE id = ?").get(flightCat)).toEqual(db.prepare("SELECT group_name, kind FROM categories WHERE id = ?").get(travel));
+    // Learned rule uses the edited text.
+    expect(db.prepare("SELECT COUNT(*) n FROM merchant_rules WHERE category_id = ? AND pattern = 'scoot tr'").get(flightCat)).toEqual({ n: 1 });
+
+    // Re-import: edited row is still a duplicate, removed rows come back as "skipped", and stay out by default.
+    const again = previewMoneyManager(rows(), "rev.xlsx");
+    const status = Object.fromEntries(again.rows.map((x) => [x.id, x.status]));
+    expect(status[flight]).toBe("duplicate");
+    expect([status[transfer], status[food]]).toEqual(["skipped", "skipped"]);
+    expect(again.previouslyRemoved).toBe(2);
+    const r2 = commitMoneyManager(rows(), "rev.xlsx", base());
+    expect(r2).toMatchObject({ inserted: { expense: 0, transfer: 0 }, removed: 2, duplicates: 3 });
+
+    // Restore one removed row.
+    const r3 = commitMoneyManager(rows(), "rev.xlsx", { ...base(), overrides: { [transfer]: { skip: false } } });
+    expect(r3.inserted.transfer).toBe(1);
+    expect(db.prepare("SELECT COUNT(*) n FROM transactions WHERE external_id = ?").get(transfer)).toEqual({ n: 2 });
+    expect(db.prepare("SELECT 1 x FROM import_skips WHERE external_id = ?").get(transfer)).toBeUndefined();
+    expect(db.prepare("SELECT 1 x FROM import_skips WHERE external_id = ?").get(food)).toEqual({ x: 1 });
+
+    // Undo the restore → the removal is remembered again; undo the first import → its subcategory & removals go.
+    undoBatch(r3.batchId);
+    expect(db.prepare("SELECT 1 x FROM import_skips WHERE external_id = ?").get(transfer)).toEqual({ x: 1 });
+    undoBatch(r2.batchId);
+    undoBatch(r.batchId);
+    expect(db.prepare("SELECT id FROM categories WHERE id = ?").get(flightCat)).toBeUndefined();
+    expect(db.prepare("SELECT COUNT(*) n FROM import_skips WHERE external_id IN (?, ?)").get(transfer, food)).toEqual({ n: 0 });
+    expect(previewMoneyManager(rows(), "rev.xlsx").rows.every((x) => x.status === "new")).toBe(true);
+  });
+
+  it("creates a parent and its subcategories together, and undo removes both", () => {
+    const r = commitMoneyManager(rows(), "rev.xlsx", {
+      accountMap: { "zz-OCBC": ocbc, "zz-Wallet": wallet },
+      categoryMap: { "expense|Travel": "create", "expense|Food": null },
+      subcategoryMap: { "expense|Travel|Flight": "create", "expense|Travel|Hotel": "create", "expense|Travel|Taxi": "create" },
+    });
+    expect(r.createdCategories).toHaveLength(4);
+    const parent = db.prepare("SELECT id FROM categories WHERE id = ? AND parent_id IS NULL AND name = 'Travel'").get(r.createdCategories[0]) as { id: number };
+    expect(parent).toBeTruthy();
+    expect(db.prepare("SELECT COUNT(*) n FROM categories WHERE parent_id = ?").get(parent.id)).toEqual({ n: 3 });
+    const food = db.prepare("SELECT category_id, note FROM transactions WHERE import_batch = ? AND merchant = 'Kopitiam'").get(r.batchId);
+    expect(food).toEqual({ category_id: null, note: "" });
+    undoBatch(r.batchId);
+    expect(db.prepare("SELECT COUNT(*) n FROM categories WHERE id IN (" + r.createdCategories.join(",") + ")").get()).toEqual({ n: 0 });
+  });
+});
+
 // ── Brokers ───────────────────────────────────────────────────────────────
 const IBKR_ACTIVITY = `Statement,Header,Field Name,Field Value
 Statement,Data,Title,Activity Statement
@@ -228,5 +330,31 @@ describe("broker imports", () => {
     const u = undoBatch(r.batchId);
     expect(u).toEqual({ transactions: 4, trades: 3, feesRestored: 1 });
     expect(db.prepare("SELECT fees, external_id FROM trades WHERE id = ?").get(manual)).toEqual({ fees: 0, external_id: null });
+
+    // Review: remove the D05 buy and the market-data fee, relabel the deposit.
+    const p = previewBroker(rows, "a.csv", ibkr);
+    expect(p.rows).toHaveLength(7);
+    expect(p.rows.find((x) => x.kind === "trade" && x.symbol === "AAPL" && x.side === "buy")?.status).toBe("fees");
+    const d05 = p.rows.find((x) => x.kind === "trade" && x.symbol === "D05")!.id;
+    const fee = p.rows.find((x) => x.kind === "cash" && x.cashKind === "fee")!.id;
+    const dep = p.rows.find((x) => x.kind === "cash" && x.cashKind === "deposit")!;
+    expect(dep.merchant).toBe("Electronic Fund Transfer");
+    const r2 = await commitBroker(rows, "a.csv", { accountId: ibkr, symbolMap: {}, overrides: { [d05]: { skip: true }, [fee]: { skip: true }, [dep.id]: { merchant: "From DBS", note: "Feb top-up" } } });
+    expect(r2).toMatchObject({ trades: 1, cash: 2, removed: 2, feesUpdated: 1 });
+    expect(db.prepare("SELECT merchant, note FROM transactions WHERE external_id = ?").get(dep.id)).toEqual({ merchant: "From DBS", note: "Feb top-up" });
+    const p2 = previewBroker(rows, "a.csv", ibkr);
+    expect(p2.rows.filter((x) => x.status === "skipped").map((x) => x.id).sort()).toEqual([d05, fee].sort());
+    expect(p2.previouslyRemoved).toBe(2);
+    const v = undoBatch(r2.batchId);
+    expect(db.prepare("SELECT COUNT(*) n FROM import_skips WHERE external_id IN (?, ?)").get(d05, fee)).toEqual({ n: 0 });
+    expect(v.trades).toBe(2); // the AAPL sell + the dividend
+  });
+
+  it("keeps the original undo behaviour", async () => {
+    const ibkr = account("IBKR test 2", "brokerage", "USD");
+    const rows = readTable(enc(IBKR_ACTIVITY), "a.csv");
+    const r = await commitBroker(rows, "a.csv", { accountId: ibkr, symbolMap: {} });
+    const u = undoBatch(r.batchId);
+    expect(u).toEqual({ transactions: 3, trades: 4, feesRestored: 0 });
   });
 });

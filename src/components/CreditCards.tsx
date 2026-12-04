@@ -3,6 +3,7 @@ import type { CardSummary } from "@/lib/api";
 import { useUI } from "@/lib/store";
 import { money, pct, shortDate } from "@/lib/format";
 import { Badge, Button, Card, Money, cx } from "./ui";
+import { CashbackRow } from "./CashbackPanel";
 
 const ordinal = (n: number) => `${n}${n % 10 === 1 && n !== 11 ? "st" : n % 10 === 2 && n !== 12 ? "nd" : n % 10 === 3 && n !== 13 ? "rd" : "th"}`;
 
@@ -14,8 +15,25 @@ export function dueText(c: Extract<CardSummary, { configured: true }>) {
   return s.daysToDue === 0 ? "Due today" : `Due in ${s.daysToDue} day${s.daysToDue === 1 ? "" : "s"} · ${shortDate(s.dueDate)}`;
 }
 
-export function CreditCardTile({ c, onEdit, action }: { c: CardSummary; onEdit: () => void; action?: React.ReactNode }) {
+/**
+ * `onOpen` makes the card a tap target (e.g. to show its spending). Clicks on inner controls — and
+ * on anything rendered in a portal, like dialogs opened from the tile — are left alone.
+ */
+export function CreditCardTile({ c, onEdit, action, onOpen }: { c: CardSummary; onEdit: () => void; action?: React.ReactNode; onOpen?: () => void }) {
   const { openQuickAdd } = useUI();
+  const cardProps = onOpen
+    ? {
+        onClick: (e: React.MouseEvent<HTMLDivElement>) => {
+          const t = e.target as HTMLElement;
+          if (!e.currentTarget.contains(t) || t.closest("button, a, input, select, textarea, label, [role=button]")) return;
+          if (window.getSelection()?.toString()) return; // selecting text, not tapping
+          onOpen();
+        },
+        className: "cursor-pointer transition-colors hover:border-border-strong",
+      }
+    : { className: "" };
+  // Keyboard / screen-reader entry point for the same action.
+  const openLabel = `Show spending on ${c.name}`;
   const head = (
     <div className="flex items-start gap-3">
       <span className="grid size-9 shrink-0 place-items-center rounded-xl text-white" style={{ background: c.color ?? "var(--surface-3)" }}>
@@ -38,15 +56,16 @@ export function CreditCardTile({ c, onEdit, action }: { c: CardSummary; onEdit: 
 
   if (!c.configured)
     return (
-      <Card className="flex flex-col p-4">
+      <Card onClick={cardProps.onClick} className={cx("flex flex-col p-4", cardProps.className)}>
         {head}
-        <div className="mt-4">
+        <OpenArea onOpen={onOpen} label={openLabel} className="mt-4">
           <Money cents={c.owed} className={cx("text-xl font-semibold", c.owed > 0 && "text-neg-fg")} />
           <div className="text-[11px] text-subtle">currently owed</div>
-        </div>
+        </OpenArea>
         <Button size="sm" variant="secondary" className="mt-4 self-start" onClick={onEdit}>
           <CalendarClock className="size-3.5" /> Set statement & due day
         </Button>
+        <CashbackRow cardId={c.id} />
       </Card>
     );
 
@@ -55,10 +74,10 @@ export function CreditCardTile({ c, onEdit, action }: { c: CardSummary; onEdit: 
   const tone = s.status === "overdue" ? "neg" : s.status === "due" ? (s.daysToDue <= 5 ? "warn" : "accent") : "pos";
   const max = Math.max(...c.history.map((h) => h.spent), 1);
   return (
-    <Card className="flex flex-col p-4">
+    <Card onClick={cardProps.onClick} className={cx("flex flex-col p-4", cardProps.className)}>
       {head}
 
-      <div className="mt-4 grid grid-cols-2 gap-3">
+      <OpenArea onOpen={onOpen} label={openLabel} className="mt-4 grid grid-cols-2 gap-3">
         <div>
           <div className="text-[11px] font-medium text-subtle">Statement balance</div>
           <Money cents={s.status === "due" || s.status === "overdue" ? s.due : s.balance} className="mt-0.5 block text-xl font-semibold tracking-tight" />
@@ -74,7 +93,7 @@ export function CreditCardTile({ c, onEdit, action }: { c: CardSummary; onEdit: 
             {shortDate(cyc.from)} → {shortDate(cyc.closes)} · closes in {cyc.daysLeft}d
           </div>
         </div>
-      </div>
+      </OpenArea>
 
       {/* Spend per statement: last 6 closed + the open cycle (lighter). */}
       <div className="mt-4">
@@ -109,7 +128,9 @@ export function CreditCardTile({ c, onEdit, action }: { c: CardSummary; onEdit: 
         </div>
       )}
 
-      <div className="mt-4 flex items-center gap-2 border-t border-border pt-3">
+      <CashbackRow cardId={c.id} />
+
+      <div className="mt-3 flex items-center gap-2 border-t border-border pt-3">
         <span className="min-w-0 flex-1 truncate text-[11px] text-subtle">
           {cyc.top.length ? `Top: ${cyc.top.map((t) => t.name ?? "Uncategorized").join(", ")}` : `${cyc.count} transactions this cycle`}
         </span>
@@ -120,5 +141,30 @@ export function CreditCardTile({ c, onEdit, action }: { c: CardSummary; onEdit: 
         )}
       </div>
     </Card>
+  );
+}
+
+/** The balance area: a real button when the tile is openable (keyboard + screen readers), else a plain div. */
+function OpenArea({ onOpen, label, className, children }: { onOpen?: () => void; label: string; className?: string; children: React.ReactNode }) {
+  if (!onOpen) return <div className={className}>{children}</div>;
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      aria-label={label}
+      onClick={(e) => {
+        e.stopPropagation();
+        onOpen();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onOpen();
+        }
+      }}
+      className={cx("-m-1 rounded-xl p-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent", className)}
+    >
+      {children}
+    </div>
   );
 }

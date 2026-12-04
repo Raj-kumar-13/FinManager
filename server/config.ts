@@ -25,6 +25,11 @@ export const config = {
   ollama: {
     url: env.OLLAMA_URL?.replace(/\/$/, "") ?? "",
     model: env.OLLAMA_MODEL ?? "llama3.1:8b",
+    // Reasoning models (Qwen 3, DeepSeek-R1…): OLLAMA_THINK=false skips the slow "thinking" step.
+    // Unset = don't send the option (needed for models/older Ollama versions without it).
+    think: env.OLLAMA_THINK === undefined || env.OLLAMA_THINK === "" ? undefined : env.OLLAMA_THINK !== "false",
+    // Bigger context for the AI analyst (it sends a summary of your finances). Unset = model default.
+    numCtx: env.OLLAMA_NUM_CTX ? num(env.OLLAMA_NUM_CTX, 0) || undefined : undefined,
   },
   imap: {
     host: env.IMAP_HOST ?? "",

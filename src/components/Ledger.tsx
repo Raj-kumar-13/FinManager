@@ -1,12 +1,14 @@
 import { useMemo, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { toast } from "sonner";
-import { ArrowLeftRight, Check, ChevronDown, ReceiptText, Trash2 } from "lucide-react";
+import { ArrowLeftRight, ChevronDown, ReceiptText, Trash2 } from "lucide-react";
 import { del, patch, post, type Category, type Transaction } from "@/lib/api";
 import { useAccounts, useAction, useCategories } from "@/lib/queries";
 import { dateLabel, parseMoneyInput } from "@/lib/format";
 import { Button, EmptyState, Field, Input, Money, Select, Skeleton, cx } from "./ui";
 import { CategoryIcon, SOURCE_META } from "./icons";
+import { CategoryMenu, CategoryPicker } from "./CategoryPicker";
+import { CashbackHint } from "./CashbackHint";
 
 export function Ledger({ txs, loading, categories, onEdit, searching }: { txs?: Transaction[]; loading: boolean; categories: Category[]; onEdit: (t: Transaction) => void; searching: boolean }) {
   const groups = useMemo(() => {
@@ -36,7 +38,7 @@ export function Ledger({ txs, loading, categories, onEdit, searching }: { txs?: 
         const net = rows.filter((r) => r.kind === "expense" || r.kind === "income").reduce((s, r) => s + r.amount, 0);
         return (
           <section key={date}>
-            <div className="sticky top-14 z-10 flex items-center justify-between border-b border-border bg-surface/95 px-4 py-1.5 text-xs backdrop-blur">
+            <div className="sticky top-0 z-10 flex items-center justify-between border-b border-border bg-surface/95 px-4 py-1.5 text-xs backdrop-blur">
               <span className="font-medium text-muted">{dateLabel(date)}</span>
               {net !== 0 && <Money cents={net} sign className="text-subtle" />}
             </div>
@@ -86,42 +88,34 @@ function TxRow({ t, categories, onEdit }: { t: Transaction; categories: Category
 /** Inline category editing — no separate edit page. */
 function CategoryPill({ t, categories }: { t: Transaction; categories: Category[] }) {
   const [open, setOpen] = useState(false);
-  const [q, setQ] = useState("");
   const set = useAction((categoryId: number | null) => patch(`/transactions/${t.id}`, { categoryId }));
-  const list = categories.filter((c) => c.kind === (t.kind === "income" ? "income" : "expense") && c.name.toLowerCase().includes(q.toLowerCase()));
+  const label = t.category_name ? (t.category_parent ? `${t.category_parent} › ${t.category_name}` : t.category_name) : "Categorize";
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger asChild>
-        <button type="button"
+        <button
+          type="button"
+          title={label}
           className={cx(
-            "hidden h-7 max-w-40 shrink-0 items-center gap-1 rounded-full border px-2.5 text-xs transition-colors sm:inline-flex",
+            "hidden h-7 max-w-48 shrink-0 items-center gap-1 rounded-full border px-2.5 text-xs transition-colors sm:inline-flex",
             t.category_id ? "border-border bg-surface-2 text-muted hover:border-border-strong hover:text-fg" : "border-warn/40 bg-warn/10 text-warn-fg",
           )}
         >
-          <span className="truncate">{t.category_name ?? "Categorize"}</span>
+          <span className="truncate">{label}</span>
           <ChevronDown className="size-3 shrink-0 opacity-60" />
         </button>
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content align="end" sideOffset={6} className="z-50 w-56 rounded-xl border border-border bg-surface p-1 shadow-xl">
-          <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find category…" className="mb-1 h-8 w-full rounded-lg bg-surface-2 px-2.5 text-xs outline-none" />
-          <ul className="max-h-64 overflow-y-auto">
-            {list.map((c) => (
-              <li key={c.id}>
-                <button type="button"
-                  onClick={() => {
-                    set.mutate(c.id);
-                    setOpen(false);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs hover:bg-surface-2"
-                >
-                  <CategoryIcon icon={c.icon} className="size-6 [&_svg]:size-3.5" />
-                  <span className="flex-1">{c.name}</span>
-                  {c.id === t.category_id && <Check className="size-3.5 text-accent-fg" />}
-                </button>
-              </li>
-            ))}
-          </ul>
+        <Popover.Content align="end" sideOffset={6} className="z-50 w-60 rounded-xl border border-border bg-surface p-1 shadow-xl">
+          <CategoryMenu
+            categories={categories}
+            kind={t.kind === "income" ? "income" : "expense"}
+            value={t.category_id}
+            onPick={(id) => {
+              set.mutate(id);
+              setOpen(false);
+            }}
+          />
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
@@ -130,7 +124,7 @@ function CategoryPill({ t, categories }: { t: Transaction; categories: Category[
 
 export function TxEditor({ tx, onClose }: { tx: Transaction; onClose: () => void }) {
   const accounts = useAccounts().data ?? [];
-  const categories = (useCategories().data ?? []).filter((c) => c.kind === (tx.amount > 0 ? "income" : "expense"));
+  const categories = useCategories().data ?? [];
   const [merchant, setMerchant] = useState(tx.merchant);
   const [amount, setAmount] = useState((Math.abs(tx.amount) / 100).toFixed(2));
   const [date, setDate] = useState(tx.date);
@@ -196,16 +190,11 @@ export function TxEditor({ tx, onClose }: { tx: Transaction; onClose: () => void
         </Field>
       </div>
       {!isTransfer && tx.kind !== "adjustment" && (
-        <Field label="Category">
-          <Select value={categoryId ?? ""} onChange={(e) => setCategoryId(e.target.value ? Number(e.target.value) : null)}>
-            <option value="">Uncategorized</option>
-            {categories.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.group_name} › {c.name}
-              </option>
-            ))}
-          </Select>
-        </Field>
+        <div>
+          <span className="mb-1.5 block text-xs font-medium text-muted">Category</span>
+          <CategoryPicker categories={categories} kind={tx.kind === "income" ? "income" : "expense"} value={categoryId} onChange={setCategoryId} limit={0} />
+          {tx.kind === "expense" && <CashbackHint accountId={accountId} categoryId={categoryId} categories={categories} />}
+        </div>
       )}
       <Field label="Note">
         <Input value={note} onChange={(e) => setNote(e.target.value)} />

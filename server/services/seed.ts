@@ -119,6 +119,10 @@ export function seedDemo() {
     const tx = db.prepare(
       "INSERT INTO transactions(date, account_id, amount, category_id, merchant, note, kind, source, transfer_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     );
+    // Subcategories: Travel → Flights / Hotels / Getting around.
+    const travel = cat("Travel");
+    const sub = db.prepare("INSERT INTO categories(group_name, name, icon, kind, sort, parent_id) VALUES ('Lifestyle', ?, 'plane', 'expense', 100, ?)");
+    for (const n of ["Flights", "Hotels", "Getting around"]) sub.run(n, travel);
     const expense = (d: Date, acc: number, amt: number, c: string, m: string, source = "manual") =>
       tx.run(iso(d), acc, -Math.round(amt * 100), cat(c), m, "", "expense", source, null);
     const income = (d: Date, acc: number, amt: number, c: string, m: string) => tx.run(iso(d), acc, Math.round(amt * 100), cat(c), m, "", "income", "manual", null);
@@ -170,7 +174,13 @@ export function seedDemo() {
       for (let i = 0; i < 3; i++) card(day(1 + Math.floor(rand() * 28)), between(15, 120), "Shopping", pick(["Shopee", "Lazada", "Uniqlo", "IKEA"]), "email");
       card(day(14), between(15, 60), "Entertainment", pick(["Golden Village", "Steam", "Shaw Theatres"]));
       card(day(16), between(30, 90), "Health", pick(["Guardian", "Watsons", "Raffles Medical"]));
-      if (m % 4 === 1) card(day(18), between(350, 900), "Travel", pick(["Scoot", "Agoda", "Singapore Airlines"]));
+      if (m % 4 === 1) {
+        card(day(18), between(250, 700), "Flights", pick(["Scoot", "Singapore Airlines", "AirAsia"]));
+        card(day(19), between(150, 500), "Hotels", pick(["Agoda", "Booking.com", "Airbnb"]));
+        card(day(19), between(20, 80), "Getting around", pick(["Grab (overseas)", "Klook rail pass"]));
+      }
+      // Monthly investing: a standing transfer into the broker (counts as invested, not spent).
+      if (inPast(day(26))) transfer(day(26), A.dbs, A.moomoo, 500, "Monthly investing");
       card(day(20), between(25, 60), "Personal Care", pick(["Supercuts", "Sephora"]));
       if (inPast(day(10))) transfer(day(10), A.dbs, A.cash, 200, "ATM withdrawal");
     }

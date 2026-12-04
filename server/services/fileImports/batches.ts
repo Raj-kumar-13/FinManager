@@ -20,6 +20,8 @@ export function listBatches() {
       /* ignore */
     }
     delete summary.feeUpdates;
+    delete summary.skipsAdded;
+    delete summary.skipsRestored;
     return { id: r.id, kind: r.kind, filename: r.filename, createdAt: r.created_at, transactions: r.tx, trades: r.trades, summary };
   });
 }
@@ -28,7 +30,13 @@ export function listBatches() {
 export function undoBatch(id: string) {
   const b = db.prepare("SELECT summary FROM import_batches WHERE id = ?").get(id) as { summary: string } | undefined;
   if (!b) throw new HttpError(404, "Import not found");
-  let s: { feeUpdates?: { id: number; prevFees: number }[]; createdAccounts?: number[]; createdCategories?: number[] } = {};
+  let s: {
+    feeUpdates?: { id: number; prevFees: number }[];
+    createdAccounts?: number[];
+    createdCategories?: number[];
+    skipsAdded?: string[];
+    skipsRestored?: string[];
+  } = {};
   try {
     s = JSON.parse(b.summary);
   } catch {
@@ -47,10 +55,15 @@ export function undoBatch(id: string) {
       const used = db.prepare("SELECT (SELECT COUNT(*) FROM transactions WHERE account_id = ?) + (SELECT COUNT(*) FROM trades WHERE account_id = ?) n").get(a, a) as { n: number };
       if (!used.n) db.prepare("DELETE FROM accounts WHERE id = ?").run(a);
     }
-    for (const c of s.createdCategories ?? []) {
-      const used = db.prepare("SELECT COUNT(*) n FROM transactions WHERE category_id = ?").get(c) as { n: number };
+    // Newest first, so subcategories go before the parents they were created under.
+    for (const c of [...(s.createdCategories ?? [])].reverse()) {
+      const used = db.prepare("SELECT (SELECT COUNT(*) FROM transactions WHERE category_id = ?) + (SELECT COUNT(*) FROM categories WHERE parent_id = ?) n").get(c, c) as { n: number };
       if (!used.n) db.prepare("DELETE FROM categories WHERE id = ?").run(c);
     }
+    // Rows removed during review are remembered per import; undo forgets those choices (and re-remembers restored ones).
+    const kind = (db.prepare("SELECT kind FROM import_batches WHERE id = ?").get(id) as { kind: string }).kind.startsWith("broker") ? "broker" : "moneymanager";
+    for (const x of s.skipsAdded ?? []) db.prepare("DELETE FROM import_skips WHERE external_id = ?").run(x);
+    for (const x of s.skipsRestored ?? []) db.prepare("INSERT OR IGNORE INTO import_skips(external_id, kind) VALUES (?, ?)").run(x, kind);
     db.prepare("DELETE FROM import_batches WHERE id = ?").run(id);
     return { transactions: tx, trades: tr, feesRestored: s.feeUpdates?.length ?? 0 };
   })();

@@ -215,13 +215,57 @@ export function balanceSheet() {
 }
 
 // ── Cash flow ─────────────────────────────────────────────────────────────
-/** Income/expense totals (base cents) for a date range — transfers & adjustments excluded. */
+// "Cash flow" is everyday income and spending. Money moving into investments (broker / T-bill
+// accounts, or expenses logged under an *investing* category such as "Stocks") is not spending —
+// it's counted separately as "invested", which is part of what you saved.
+const INV_TYPES_SQL = "('brokerage','fixed_income')";
+/** SQL (aliases t = transactions, a = accounts): the row belongs to an investment account. */
+export const ON_INVEST_ACCOUNT = `a.type IN ${INV_TYPES_SQL}`;
+/** SQL: the row's category (or its parent) is marked as investing. */
+export const IN_INVEST_CATEGORY = `EXISTS (SELECT 1 FROM categories ki LEFT JOIN categories kp ON kp.id = ki.parent_id
+  WHERE ki.id = t.category_id AND (ki.investing = 1 OR kp.investing = 1))`;
+/** SQL: a transfer whose other side is an investment account. */
+export const TRANSFER_WITH_INVEST = `(t.kind = 'transfer' AND t.transfer_id IS NOT NULL AND EXISTS (
+  SELECT 1 FROM transactions o JOIN accounts oa ON oa.id = o.account_id
+  WHERE o.transfer_id = t.transfer_id AND o.id != t.id AND oa.type IN ${INV_TYPES_SQL}))`;
+/** SQL: income/expense rows that count as everyday cash flow. */
+export const FLOW_ROW = `t.kind IN ('income','expense') AND NOT ${ON_INVEST_ACCOUNT} AND NOT ${IN_INVEST_CATEGORY}`;
+/** SQL: any row that is investing activity (hidden from the cash-flow ledger by default). */
+export const INVEST_ROW = `(${ON_INVEST_ACCOUNT} OR ${TRANSFER_WITH_INVEST} OR (t.kind = 'expense' AND ${IN_INVEST_CATEGORY}))`;
+
+/**
+ * Net money put into investments over a range (base cents): transfers into broker / T-bill
+ * accounts from anywhere that isn't itself an investment account (withdrawals subtract), plus
+ * expenses logged under investing categories. Moves between two investment accounts don't count.
+ */
+export function investedBetween(start: string, end: string, accountId?: number) {
+  const fx = fxRates();
+  const acc = accountId ? " AND (t.account_id = @acc OR EXISTS (SELECT 1 FROM transactions x WHERE x.transfer_id = t.transfer_id AND x.account_id = @acc))" : "";
+  const rows = db
+    .prepare(
+      `SELECT t.amount, a.currency FROM transactions t JOIN accounts a ON a.id = t.account_id
+       WHERE t.date BETWEEN @start AND @end AND t.kind = 'transfer' AND ${ON_INVEST_ACCOUNT}
+         AND NOT (t.transfer_id IS NOT NULL AND EXISTS (SELECT 1 FROM transactions o JOIN accounts oa ON oa.id = o.account_id
+           WHERE o.transfer_id = t.transfer_id AND o.id != t.id AND oa.type IN ${INV_TYPES_SQL}))${acc}
+       UNION ALL
+       SELECT -t.amount, a.currency FROM transactions t JOIN accounts a ON a.id = t.account_id
+       WHERE t.date BETWEEN @start AND @end AND t.kind = 'expense' AND NOT ${ON_INVEST_ACCOUNT} AND ${IN_INVEST_CATEGORY}${accountId ? " AND t.account_id = @acc" : ""}`,
+    )
+    .all({ start, end, acc: accountId }) as { amount: number; currency: string }[];
+  return rows.reduce((s, r) => s + toBase(r.amount, r.currency, fx), 0);
+}
+
+/**
+ * Income/expense totals (base cents) for a date range — transfers, adjustments and investing excluded.
+ * saved = income − spent (the savings rate); invested is the part of it that went into investments,
+ * kept = what stayed as cash.
+ */
 export function cashflow(start: string, end: string) {
   const fx = fxRates();
   const rows = db
     .prepare(
       `SELECT t.kind, t.amount, a.currency FROM transactions t JOIN accounts a ON a.id = t.account_id
-       WHERE t.date BETWEEN ? AND ? AND t.kind IN ('income','expense')`,
+       WHERE t.date BETWEEN ? AND ? AND ${FLOW_ROW}`,
     )
     .all(start, end) as { kind: string; amount: number; currency: string }[];
   let income = 0,
@@ -231,15 +275,19 @@ export function cashflow(start: string, end: string) {
     if (r.kind === "income") income += v;
     else spent += -v; // expenses are negative amounts; refunds (positive) reduce spend
   }
-  return { income, spent, surplus: income - spent, savingsRate: income > 0 ? (income - spent) / income : null };
+  const invested = investedBetween(start, end);
+  const saved = income - spent;
+  return { income, spent, invested, saved, kept: saved - invested, surplus: saved, savingsRate: income > 0 ? saved / income : null };
 }
 
+/** Spending per category, rolled up to top-level categories (subcategories count towards their parent). */
 export function spendByCategory(start: string, end: string) {
   const fx = fxRates();
   const rows = db
     .prepare(
-      `SELECT t.category_id, t.amount, a.currency FROM transactions t JOIN accounts a ON a.id = t.account_id
-       WHERE t.date BETWEEN ? AND ? AND t.kind = 'expense'`,
+      `SELECT COALESCE(k.parent_id, t.category_id) category_id, t.amount, a.currency
+       FROM transactions t JOIN accounts a ON a.id = t.account_id LEFT JOIN categories k ON k.id = t.category_id
+       WHERE t.date BETWEEN ? AND ? AND t.kind = 'expense' AND ${FLOW_ROW}`,
     )
     .all(start, end) as { category_id: number | null; amount: number; currency: string }[];
   const map = new Map<number | null, number>();

@@ -18,6 +18,14 @@ export async function ollamaStatus(): Promise<{ configured: boolean; reachable: 
   }
 }
 
+/** Model options shared by every request (thinking switch, context size). */
+const common = (temperature: number) => ({
+  ...(config.ollama.think === undefined ? {} : { think: config.ollama.think }),
+  options: { temperature, ...(config.ollama.numCtx ? { num_ctx: config.ollama.numCtx } : {}) },
+});
+/** Reasoning models may still inline their thinking; never show it or try to parse it. */
+export const stripThinking = (s: string) => s.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+
 /** One-shot JSON completion — used by the email/statement parsers. */
 export async function ollamaJSON<T>(system: string, user: string, timeoutMs = 120_000): Promise<T> {
   if (!ollamaEnabled()) throw new Error("Ollama is not configured (set OLLAMA_URL)");
@@ -29,7 +37,7 @@ export async function ollamaJSON<T>(system: string, user: string, timeoutMs = 12
       model: config.ollama.model,
       stream: false,
       format: "json",
-      options: { temperature: 0 },
+      ...common(0),
       messages: [
         { role: "system", content: system },
         { role: "user", content: user },
@@ -38,7 +46,7 @@ export async function ollamaJSON<T>(system: string, user: string, timeoutMs = 12
   });
   if (!res.ok) throw new Error(`Ollama HTTP ${res.status}: ${await res.text()}`);
   const json = (await res.json()) as { message?: { content?: string } };
-  return JSON.parse(json.message?.content ?? "{}") as T;
+  return JSON.parse(stripThinking(json.message?.content ?? "") || "{}") as T;
 }
 
 /** Streaming chat — yields text chunks. */
@@ -48,11 +56,12 @@ export async function* ollamaStream(messages: ChatMessage[], signal?: AbortSigna
     method: "POST",
     headers: { "Content-Type": "application/json" },
     signal,
-    body: JSON.stringify({ model: config.ollama.model, stream: true, messages, options: { temperature: 0.3 } }),
+    body: JSON.stringify({ model: config.ollama.model, stream: true, messages, ...common(0.3) }),
   });
   if (!res.ok || !res.body) throw new Error(`Ollama HTTP ${res.status}`);
   const decoder = new TextDecoder();
   let buf = "";
+  let thinking = false; // inside an inline <think>…</think> block
   for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
     buf += decoder.decode(chunk, { stream: true });
     let nl: number;
@@ -61,7 +70,17 @@ export async function* ollamaStream(messages: ChatMessage[], signal?: AbortSigna
       buf = buf.slice(nl + 1);
       if (!line) continue;
       const evt = JSON.parse(line) as { message?: { content?: string }; done?: boolean };
-      if (evt.message?.content) yield evt.message.content;
+      let text = evt.message?.content ?? "";
+      if (!text) continue;
+      if (thinking || text.includes("<think>")) {
+        if (text.includes("<think>")) thinking = true;
+        const end = text.indexOf("</think>");
+        if (end < 0) continue;
+        thinking = false;
+        text = text.slice(end + "</think>".length).replace(/^\s+/, "");
+        if (!text) continue;
+      }
+      yield text;
     }
   }
 }

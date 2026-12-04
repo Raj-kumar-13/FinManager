@@ -5,7 +5,26 @@ import { HttpError } from "../inbox.js";
 import { fxRates, learnMerchant } from "../ledger.js";
 import { scheduleRebuild } from "../history.js";
 import { takeSnapshot } from "../snapshots.js";
-import { bestNameMatch, col, createBatch, detectDayOrder, finishBatch, lc, num, occurrenceKeys, parseDateTime, str, toCents, type Table } from "./common.js";
+import {
+  bestNameMatch,
+  col,
+  createBatch,
+  detectDayOrder,
+  edited,
+  finishBatch,
+  isSkipped,
+  lc,
+  num,
+  occurrenceKeys,
+  parseDateTime,
+  recordSkips,
+  skippedIds,
+  str,
+  toCents,
+  type Overrides,
+  type RowStatus,
+  type Table,
+} from "./common.js";
 
 /**
  * Money Manager (Realbyte) "Export data to Excel".
@@ -192,11 +211,41 @@ function guessType(name: string) {
 const existing = (r: MMRecord) => !!db.prepare("SELECT 1 FROM transactions WHERE external_id = ? LIMIT 1").get(r.extId);
 
 const catKey = (kind: string, name: string) => `${kind}|${name}`;
+const subKey = (kind: string, name: string, sub: string) => `${kind}|${name}|${sub}`;
+
+/** Default text a row lands with: Money Manager's Note is the payee, Description the extra detail. */
+function defaultText(r: MMRecord) {
+  return {
+    merchant: (r.note || r.description || r.category || (r.kind === "transfer" ? "Transfer" : "")).replace(/\s+/g, " ").slice(0, 120),
+    note: (r.note && r.description ? r.description : "").slice(0, 500),
+  };
+}
+
+interface Cat {
+  id: number;
+  name: string;
+  kind: string;
+  parent_id: number | null;
+  group_name: string;
+}
+const loadCats = () => db.prepare("SELECT id, name, kind, parent_id, group_name FROM categories WHERE archived = 0").all() as Cat[];
+
+/** A FinManager category for a Money Manager subcategory: a same-named child of the parent, else any same-named category. */
+function suggestSub(cats: Cat[], kind: string, parentId: number | null, sub: string) {
+  const same = cats.filter((c) => c.kind === kind && normEq(c.name, sub) && c.id !== parentId);
+  return (parentId != null ? same.find((c) => c.parent_id === parentId) : undefined) ?? same[0] ?? null;
+}
+function suggestParent(cats: Cat[], kind: string, name: string) {
+  const same = cats.filter((x) => x.kind === kind);
+  const top = same.filter((x) => x.parent_id == null);
+  return top.find((x) => normEq(x.name, name)) ?? same.find((x) => normEq(x.name, name)) ?? bestNameMatch(name, top) ?? null;
+}
 
 export function previewMoneyManager(rows: Table, filename: string) {
   const { records, skipped, baseCurrency } = parseMoneyManager(rows);
   const accounts = db.prepare("SELECT id, name, institution, type, currency FROM accounts WHERE archived = 0").all() as { id: number; name: string; institution: string | null; type: string; currency: string }[];
-  const cats = db.prepare("SELECT id, name, kind FROM categories WHERE archived = 0").all() as { id: number; name: string; kind: string }[];
+  const cats = loadCats();
+  const removed = skippedIds();
 
   const acc = new Map<string, { rows: number; currencies: Map<string, number> }>();
   const bump = (name: string, cur: string | null) => {
@@ -206,25 +255,29 @@ export function previewMoneyManager(rows: Table, filename: string) {
     if (cur) a.currencies.set(cur, (a.currencies.get(cur) ?? 0) + 1);
     acc.set(name, a);
   };
-  const catMap = new Map<string, { name: string; kind: string; rows: number; subcategories: Set<string> }>();
+  const catMap = new Map<string, { name: string; kind: string; rows: number; subs: Map<string, number> }>();
   const counts = { expense: 0, income: 0, transfer: 0, adjustment: 0 };
-  let duplicates = 0;
-  for (const r of records) {
-    if (existing(r)) {
-      duplicates++;
-      continue;
+  let duplicates = 0,
+    previouslyRemoved = 0;
+  const list = records.map((r) => {
+    const status: RowStatus = existing(r) ? "duplicate" : removed.has(r.extId) ? "skipped" : "new";
+    if (status === "duplicate") duplicates++;
+    else {
+      // Removed rows still get mappings, so restoring one in the review table just works.
+      if (status === "skipped") previouslyRemoved++;
+      else counts[r.kind]++;
+      bump(r.account, r.currency);
+      if (r.kind === "transfer") bump(r.toAccount, r.toCurrency);
+      if ((r.kind === "expense" || r.kind === "income") && r.category) {
+        const k = catKey(r.kind, r.category);
+        const c = catMap.get(k) ?? { name: r.category, kind: r.kind, rows: 0, subs: new Map<string, number>() };
+        c.rows++;
+        if (r.subcategory) c.subs.set(r.subcategory, (c.subs.get(r.subcategory) ?? 0) + 1);
+        catMap.set(k, c);
+      }
     }
-    counts[r.kind]++;
-    bump(r.account, r.currency);
-    if (r.kind === "transfer") bump(r.toAccount, r.toCurrency);
-    if ((r.kind === "expense" || r.kind === "income") && r.category) {
-      const k = catKey(r.kind, r.category);
-      const c = catMap.get(k) ?? { name: r.category, kind: r.kind, rows: 0, subcategories: new Set<string>() };
-      c.rows++;
-      if (r.subcategory) c.subcategories.add(r.subcategory);
-      catMap.set(k, c);
-    }
-  }
+    return { id: r.extId, status, ...publicRecord(r), ...defaultText(r) };
+  });
   return {
     format: "moneymanager" as const,
     filename,
@@ -232,6 +285,7 @@ export function previewMoneyManager(rows: Table, filename: string) {
     total: records.length,
     skipped,
     duplicates,
+    previouslyRemoved,
     counts,
     dateRange: records.length ? { from: records[0].date, to: records[records.length - 1].date } : null,
     accounts: [...acc.entries()]
@@ -247,11 +301,20 @@ export function previewMoneyManager(rows: Table, filename: string) {
     categories: [...catMap.entries()]
       .sort((a, b) => b[1].rows - a[1].rows)
       .map(([key, c]) => {
-        const same = cats.filter((x) => x.kind === c.kind);
-        const m = same.find((x) => normEq(x.name, c.name)) ?? bestNameMatch(c.name, same);
-        return { key, name: c.name, kind: c.kind, rows: c.rows, subcategories: [...c.subcategories].slice(0, 8), suggestion: m?.id ?? null };
+        const m = suggestParent(cats, c.kind, c.name);
+        return {
+          key,
+          name: c.name,
+          kind: c.kind,
+          rows: c.rows,
+          suggestion: m?.id ?? null,
+          subcategories: [...c.subs.entries()]
+            .sort((a, b) => b[1] - a[1])
+            .map(([name, rows]) => ({ key: subKey(c.kind, c.name, name), name, rows, suggestion: suggestSub(cats, c.kind, m?.id ?? null, name)?.id ?? null })),
+        };
       }),
-    sample: records.filter((r) => !existing(r)).slice(-25).reverse().map(publicRecord),
+    /** Every row in the file, newest first. `id` is stable (from the original content) — use it for overrides. */
+    rows: list.reverse(),
   };
 }
 
@@ -264,22 +327,31 @@ const publicRecord = (r: MMRecord) => ({
   currency: r.currency,
   category: r.category,
   subcategory: r.subcategory,
-  note: r.note,
   description: r.description,
 });
 
 // ── Commit ────────────────────────────────────────────────────────────────
 export type AccountTarget = number | { create: { name: string; type: string; currency: string } } | null;
+/** Subcategory target: a FinManager category, a new subcategory under the mapped parent, or just the parent (subcategory kept in the note). */
+export type SubTarget = number | "create" | "parent";
 export interface MMMapping {
   accountMap: Record<string, AccountTarget>;
   categoryMap: Record<string, number | "create" | null>;
+  /** Keyed `kind|Category|Subcategory`. Missing keys use the preview's suggestion, else "parent". */
+  subcategoryMap?: Record<string, SubTarget>;
+  /** Keyed by preview row id. */
+  overrides?: Overrides;
 }
 
 const ACCOUNT_TYPES = new Set(["checking", "savings", "brokerage", "retirement", "cash", "credit_card", "loan", "property", "fixed_income", "other"]);
 
 export function commitMoneyManager(rows: Table, filename: string, mapping: MMMapping) {
   const { records } = parseMoneyManager(rows);
-  const fresh = records.filter((r) => !existing(r));
+  const overrides = mapping.overrides ?? {};
+  const subMap = mapping.subcategoryMap ?? {};
+  const remembered = skippedIds();
+  const notHere = records.filter((r) => !existing(r));
+  const fresh = notHere.filter((r) => !isSkipped(r.extId, overrides, remembered));
   const missing = new Set<string>();
   for (const r of fresh) {
     if (!(r.account in mapping.accountMap)) missing.add(r.account);
@@ -290,24 +362,41 @@ export function commitMoneyManager(rows: Table, filename: string, mapping: MMMap
   const fx = fxRates();
   const convert = (cents: number, from: string, to: string) => (from === to ? cents : Math.round((cents * (fx[from] ?? 1)) / (fx[to] ?? 1)));
 
-  const result = { batchId: "", inserted: { expense: 0, income: 0, transfer: 0, adjustment: 0 }, duplicates: records.length - fresh.length, skippedUnmapped: 0, createdAccounts: [] as number[], createdCategories: [] as number[] };
+  const result = {
+    batchId: "",
+    inserted: { expense: 0, income: 0, transfer: 0, adjustment: 0 },
+    duplicates: records.length - notHere.length,
+    removed: notHere.length - fresh.length,
+    edited: 0,
+    skippedUnmapped: 0,
+    createdAccounts: [] as number[],
+    createdCategories: [] as number[],
+  };
   let earliest: string | null = null;
 
   db.transaction(() => {
     const batch = createBatch("moneymanager", filename);
     result.batchId = batch;
+    const skips = recordSkips(
+      "moneymanager",
+      notHere.map((r) => r.extId),
+      overrides,
+      remembered,
+    );
 
     // Resolve / create accounts.
     const accId = new Map<string, { id: number; currency: string } | null>();
     const sortBase = (db.prepare("SELECT COALESCE(MAX(sort), 0) s FROM accounts").get() as { s: number }).s;
     let n = 0;
+    const used = new Set(fresh.flatMap((r) => [r.account, r.kind === "transfer" ? r.toAccount : ""]));
     for (const [name, target] of Object.entries(mapping.accountMap)) {
       if (target == null) accId.set(name, null);
       else if (typeof target === "number") {
         const a = db.prepare("SELECT id, currency FROM accounts WHERE id = ?").get(target) as { id: number; currency: string } | undefined;
         if (!a) throw new HttpError(400, `Unknown account #${target}`);
         accId.set(name, a);
-      } else {
+      } else if (used.has(name)) {
+        // Only create accounts something is actually imported into.
         const c = target.create;
         const type = ACCOUNT_TYPES.has(c.type) ? c.type : "checking";
         const cur = /^[A-Z]{3}$/.test(c.currency) ? c.currency : config.baseCurrency;
@@ -318,31 +407,50 @@ export function commitMoneyManager(rows: Table, filename: string, mapping: MMMap
       }
     }
 
-    // Resolve / create categories.
-    const cats = db.prepare("SELECT id, name, kind FROM categories WHERE archived = 0").all() as { id: number; name: string; kind: string }[];
-    const catId = new Map<string, number | null>();
+    // Resolve / create categories (and subcategories).
+    const cats = loadCats();
+    const parentId = new Map<string, number | null>();
+    const subId = new Map<string, { id: number | null; inNote: boolean }>();
     const sortCat = (db.prepare("SELECT COALESCE(MAX(sort), 0) s FROM categories").get() as { s: number }).s;
     let cn = 0;
-    const resolveCat = (kind: string, name: string, sub: string): number | null => {
-      if (sub) {
-        const bySub = cats.find((c) => c.kind === kind && normEq(c.name, sub));
-        if (bySub) return bySub.id;
-      }
+    const createCat = (name: string, kind: string, parent: Cat | null) => {
+      const group = parent?.group_name ?? (kind === "income" ? "Income" : "Other");
+      const info = db.prepare("INSERT INTO categories(name, group_name, kind, icon, sort, parent_id) VALUES (?, ?, ?, 'circle', ?, ?)").run(name.slice(0, 60), group, kind, sortCat + ++cn, parent?.id ?? null);
+      const c: Cat = { id: Number(info.lastInsertRowid), name: name.slice(0, 60), kind, parent_id: parent?.id ?? null, group_name: group };
+      result.createdCategories.push(c.id);
+      cats.push(c);
+      return c.id;
+    };
+    const resolveParent = (kind: string, name: string): number | null => {
       const key = catKey(kind, name);
-      if (catId.has(key)) return catId.get(key)!;
+      if (parentId.has(key)) return parentId.get(key)!;
       const t = mapping.categoryMap[key];
       let id: number | null = null;
-      if (typeof t === "number") id = cats.some((c) => c.id === t) ? t : null;
-      else if (t === "create" && name) {
-        const info = db
-          .prepare("INSERT INTO categories(name, group_name, kind, icon, sort) VALUES (?, ?, ?, 'circle', ?)")
-          .run(name.slice(0, 60), kind === "income" ? "Income" : "Other", kind, sortCat + ++cn);
-        id = Number(info.lastInsertRowid);
-        result.createdCategories.push(id);
-        cats.push({ id, name, kind });
-      }
-      catId.set(key, id);
+      if (typeof t === "number") id = cats.some((c) => c.id === t && c.kind === kind) ? t : null;
+      else if (t === "create" && name) id = createCat(name, kind, null);
+      parentId.set(key, id);
       return id;
+    };
+    const resolve = (kind: string, name: string, sub: string): { id: number | null; inNote: boolean } => {
+      if (!sub) return { id: resolveParent(kind, name), inNote: false };
+      const key = subKey(kind, name, sub);
+      const hit = subId.get(key);
+      if (hit) return hit;
+      const parent = resolveParent(kind, name);
+      let t = subMap[key];
+      if (t === undefined) t = suggestSub(cats, kind, parent, sub)?.id ?? "parent";
+      let out: { id: number | null; inNote: boolean };
+      if (typeof t === "number") out = cats.some((c) => c.id === t && c.kind === kind) ? { id: t, inNote: false } : { id: parent, inNote: true };
+      else if (t === "create") {
+        const p = parent != null ? cats.find((c) => c.id === parent) : undefined;
+        if (!p || p.parent_id != null) out = { id: parent, inNote: true }; // no parent, or the parent is itself a subcategory (one level only)
+        else {
+          const child = cats.find((c) => c.parent_id === p.id && c.kind === kind && normEq(c.name, sub));
+          out = { id: child?.id ?? createCat(sub, kind, p), inNote: false };
+        }
+      } else out = { id: parent, inNote: true };
+      subId.set(key, out);
+      return out;
     };
 
     const ins = db.prepare(
@@ -355,25 +463,37 @@ export function commitMoneyManager(rows: Table, filename: string, mapping: MMMap
         result.skippedUnmapped++;
         continue;
       }
-      const merchant = (r.note || r.description || r.category || (r.kind === "transfer" ? "Transfer" : "")).replace(/\s+/g, " ").slice(0, 120);
-      const note = [r.subcategory, r.note && r.description ? r.description : ""].filter(Boolean).join(" · ").slice(0, 500);
+      const o = overrides[r.extId];
+      const def = defaultText(r);
+      const merchant = edited(o?.merchant, def.merchant, 120);
+      const text = edited(o?.note, def.note, 500);
+      if (o && (merchant !== def.merchant || text !== def.note)) result.edited++;
       if (r.kind === "transfer") {
         const tid = crypto.randomUUID();
-        if (from) ins.run(r.date, from.id, -convert(r.amount, r.currency, from.currency), null, merchant, note, "transfer", tid, batch, r.extId);
+        if (from) ins.run(r.date, from.id, -convert(r.amount, r.currency, from.currency), null, merchant, text, "transfer", tid, batch, r.extId);
         if (to) {
           const recv = r.toAmount != null && r.toCurrency ? convert(r.toAmount, r.toCurrency, to.currency) : convert(r.amount, r.currency, to.currency);
-          ins.run(r.date, to.id, recv, null, merchant, note, "transfer", tid, batch, r.extId);
+          ins.run(r.date, to.id, recv, null, merchant, text, "transfer", tid, batch, r.extId);
         }
       } else {
         const cents = convert(r.amount, r.currency, from!.currency) * r.sign;
-        const cat = r.kind === "adjustment" ? null : resolveCat(r.kind, r.category, r.subcategory);
-        ins.run(r.date, from!.id, cents, cat, merchant, note, r.kind, null, batch, r.extId);
-        if (cat && merchant) learnMerchant(merchant, cat);
+        const cat = r.kind === "adjustment" ? { id: null, inNote: false } : resolve(r.kind, r.category, r.subcategory);
+        const note = [cat.inNote ? r.subcategory : "", text].filter(Boolean).join(" · ").slice(0, 500);
+        ins.run(r.date, from!.id, cents, cat.id, merchant, note, r.kind, null, batch, r.extId);
+        if (cat.id && merchant) learnMerchant(merchant, cat.id);
       }
       result.inserted[r.kind]++;
       if (!earliest || r.date < earliest) earliest = r.date;
     }
-    finishBatch(batch, { format: "moneymanager", ...result, batchId: undefined, from: earliest, to: fresh.at(-1)?.date ?? null });
+    finishBatch(batch, {
+      format: "moneymanager",
+      ...result,
+      batchId: undefined,
+      skipsAdded: skips.added,
+      skipsRestored: skips.restored,
+      from: earliest,
+      to: fresh.at(-1)?.date ?? null,
+    });
   })();
 
   if (earliest) scheduleRebuild(earliest);
@@ -384,4 +504,3 @@ export function commitMoneyManager(rows: Table, filename: string, mapping: MMMap
   }
   return result;
 }
-

@@ -92,16 +92,22 @@ function Appearance() {
 
 function Categories() {
   const cats = useCategories().data;
-  const [editing, setEditing] = useState<Category | "new" | null>(null);
+  const [editing, setEditing] = useState<{ c?: Category; parentId?: number } | null>(null);
+  // Top-level categories by group, each followed by its subcategories.
   const groups = new Map<string, Category[]>();
-  for (const c of cats ?? []) groups.set(`${c.kind === "income" ? "Income" : c.group_name}`, [...(groups.get(c.kind === "income" ? "Income" : c.group_name) ?? []), c]);
+  for (const c of cats ?? []) {
+    if (c.parent_id) continue;
+    const g = c.kind === "income" ? "Income" : c.group_name;
+    groups.set(g, [...(groups.get(g) ?? []), c]);
+  }
+  const subsOf = (id: number) => (cats ?? []).filter((x) => x.parent_id === id);
   return (
     <Section
       icon={<Tags className="size-4" />}
       title="Categories"
-      subtitle="Used to group spending in the Cash flow breakdowns"
+      subtitle="Used to group spending in the Cash flow breakdowns. Add subcategories to split one up (Travel → Flights, Hotels, Transport)."
       action={
-        <Button size="sm" variant="primary" onClick={() => setEditing("new")}>
+        <Button size="sm" variant="primary" onClick={() => setEditing({})}>
           <Plus className="size-3.5" /> Add
         </Button>
       }
@@ -114,37 +120,82 @@ function Categories() {
             <div key={g}>
               <div className="mb-1 text-[11px] font-medium tracking-wide text-subtle uppercase">{g}</div>
               <ul className="space-y-0.5">
-                {list.map((c) => (
-                  <li key={c.id}>
-                    <button type="button" onClick={() => setEditing(c)} className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-surface-2">
-                      <CategoryIcon icon={c.icon} className="size-7" />
-                      <span className="flex-1">{c.name}</span>
-                      {c.uses ? <span className="num text-xs text-subtle">{c.uses}</span> : null}
-                    </button>
-                  </li>
-                ))}
+                {list.map((c) => {
+                  const subs = subsOf(c.id);
+                  return (
+                    <li key={c.id}>
+                      <div className="group flex items-center rounded-lg hover:bg-surface-2">
+                        <button type="button" onClick={() => setEditing({ c })} className="flex min-w-0 flex-1 items-center gap-2.5 px-2 py-1.5 text-left text-sm">
+                          <CategoryIcon icon={c.icon} className="size-7" />
+                          <span className="flex-1 truncate">{c.name}</span>
+                          {c.investing ? <Badge tone="accent">Investing</Badge> : null}
+                          {c.uses ? <span className="num text-xs text-subtle">{c.uses}</span> : null}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditing({ parentId: c.id })}
+                          className="mr-1 inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-[11px] text-subtle hover:bg-surface-3 hover:text-fg sm:opacity-0 sm:group-hover:opacity-100 sm:focus:opacity-100"
+                          aria-label={`Add a subcategory to ${c.name}`}
+                        >
+                          <Plus className="size-3" /> Sub
+                        </button>
+                      </div>
+                      {subs.length > 0 && (
+                        <ul className="mb-1 ml-[1.35rem] border-l border-border pl-3">
+                          {subs.map((s) => (
+                            <li key={s.id}>
+                              <button type="button" onClick={() => setEditing({ c: s })} className="flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-[13px] text-muted hover:bg-surface-2 hover:text-fg">
+                                <span className="flex-1 truncate">{s.name}</span>
+                                {s.uses ? <span className="num text-xs text-subtle">{s.uses}</span> : null}
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             </div>
           ))}
         </div>
       )}
-      <Modal open={!!editing} onOpenChange={(o) => !o && setEditing(null)} title={editing === "new" ? "New category" : "Edit category"}>
-        {editing && <CategoryForm c={editing === "new" ? undefined : editing} groups={[...new Set((cats ?? []).map((c) => c.group_name))]} onDone={() => setEditing(null)} />}
+      <Modal
+        open={!!editing}
+        onOpenChange={(o) => !o && setEditing(null)}
+        title={editing?.c ? (editing.c.parent_id ? "Edit subcategory" : "Edit category") : editing?.parentId ? "New subcategory" : "New category"}
+      >
+        {editing && (
+          <CategoryForm
+            c={editing.c}
+            parentId={editing.c ? editing.c.parent_id : (editing.parentId ?? null)}
+            all={cats ?? []}
+            groups={[...new Set((cats ?? []).map((c) => c.group_name))]}
+            onDone={() => setEditing(null)}
+          />
+        )}
       </Modal>
     </Section>
   );
 }
 
-function CategoryForm({ c, groups, onDone }: { c?: Category; groups: string[]; onDone: () => void }) {
+function CategoryForm({ c, parentId: initialParent, all, groups, onDone }: { c?: Category; parentId: number | null; all: Category[]; groups: string[]; onDone: () => void }) {
   const [name, setName] = useState(c?.name ?? "");
   const [group, setGroup] = useState(c?.group_name ?? groups[1] ?? "Other");
-  const [kind, setKind] = useState<"expense" | "income">(c?.kind ?? "expense");
-  const [icon, setIcon] = useState(c?.icon ?? "circle");
+  const initialKind = c?.kind ?? all.find((x) => x.id === initialParent)?.kind ?? "expense";
+  const [kind, setKind] = useState<"expense" | "income">(initialKind);
+  const [icon, setIcon] = useState(c?.icon ?? all.find((x) => x.id === initialParent)?.icon ?? "circle");
+  const [parentId, setParentId] = useState<number | null>(initialParent);
+  const [investing, setInvesting] = useState(!!c?.investing);
+  const hasSubs = !!c && all.some((x) => x.parent_id === c.id);
+  // Possible parents: top-level categories of the same kind (never itself).
+  const parents = all.filter((x) => !x.parent_id && x.kind === kind && x.id !== c?.id);
+  const isSub = parentId != null;
   const save = useAction(() => {
-    const body = { name, group: kind === "income" ? "Income" : group, kind, icon };
+    const body = { name, group: kind === "income" ? "Income" : group, kind, icon, parentId, ...(kind === "expense" && !isSub ? { investing } : {}) };
     return c ? patch(`/categories/${c.id}`, body) : post("/categories", body);
   }, { success: "Category saved" });
-  const remove = useAction(() => del(`/categories/${c!.id}`), { success: "Category archived — past transactions keep it" });
+  const remove = useAction(() => del(`/categories/${c!.id}`), { success: hasSubs ? "Category and its subcategories archived — past transactions keep them" : "Category archived — past transactions keep it" });
   return (
     <form
       className="space-y-4"
@@ -154,12 +205,34 @@ function CategoryForm({ c, groups, onDone }: { c?: Category; groups: string[]; o
         onDone();
       }}
     >
-      <Segmented value={kind} onChange={setKind} options={[{ value: "expense", label: "Expense" }, { value: "income", label: "Income" }]} />
+      {!isSub && (
+        <Segmented
+          value={kind}
+          onChange={(k) => {
+            setKind(k);
+            setParentId(null);
+          }}
+          options={[
+            { value: "expense", label: "Expense" },
+            { value: "income", label: "Income" },
+          ]}
+        />
+      )}
       <div className="grid grid-cols-2 gap-3">
         <Field label="Name">
           <Input value={name} onChange={(e) => setName(e.target.value)} required autoFocus />
         </Field>
-        {kind === "expense" && (
+        <Field label="Subcategory of" hint={hasSubs ? "Has its own subcategories, so it stays top-level" : undefined}>
+          <Select value={parentId ?? ""} onChange={(e) => setParentId(e.target.value ? Number(e.target.value) : null)} disabled={hasSubs}>
+            <option value="">— None (top level) —</option>
+            {parents.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        {kind === "expense" && !isSub && (
           <Field label="Group">
             <Input value={group} onChange={(e) => setGroup(e.target.value)} list="groups" />
             <datalist id="groups">
@@ -170,6 +243,17 @@ function CategoryForm({ c, groups, onDone }: { c?: Category; groups: string[]; o
           </Field>
         )}
       </div>
+      {kind === "expense" && !isSub && (
+        <label className="flex items-start gap-2.5 rounded-xl border border-border bg-surface-2/50 p-3 text-sm">
+          <input type="checkbox" checked={investing} onChange={(e) => setInvesting(e.target.checked)} className="mt-0.5 size-4 accent-[var(--color-accent)]" />
+          <span>
+            <span className="font-medium">This is investing, not spending</span>
+            <span className="block text-xs text-subtle">
+              For things like "Stocks" logged as expenses in Money Manager. They're left out of spending and counted as <em>invested</em> on the Command Center.
+            </span>
+          </span>
+        </label>
+      )}
       <Field label="Icon">
         <div className="flex flex-wrap gap-1.5">
           {Object.keys(CATEGORY_ICONS).map((k) => (

@@ -9,7 +9,9 @@ import {
   cashflow,
   computeHoldings,
   currentMonth,
+  FLOW_ROW,
   fxRates,
+  INVEST_ROW,
   isMonth,
   learnMerchant,
   LIQUID_TYPES,
@@ -124,7 +126,7 @@ core.get("/dashboard", (c) => {
   const pendingCount = (db.prepare("SELECT COUNT(*) n FROM inbox_items WHERE status='pending'").get() as { n: number }).n;
 
   const spend = spendByCategory(start, end);
-  const cats = db.prepare("SELECT id, name, icon, budget FROM categories WHERE kind = 'expense' AND archived = 0").all() as { id: number; name: string; icon: string; budget: number }[];
+  const cats = db.prepare("SELECT id, name, icon FROM categories WHERE kind = 'expense' AND archived = 0 AND parent_id IS NULL").all() as { id: number; name: string; icon: string }[];
   const topCategories = cats
     .map((k) => ({ ...k, spent: spend.get(k.id) ?? 0 }))
     .filter((k) => k.spent > 0)
@@ -276,72 +278,51 @@ const categorySchema = z.object({
   group: z.string().trim().min(1).max(40).default("Other"),
   kind: z.enum(["expense", "income"]).default("expense"),
   icon: z.string().max(40).default("circle"),
-  budget: zCents.min(0).default(0),
+  // Subcategory of another (top-level) category of the same kind; null = top level.
+  parentId: z.number().int().positive().nullish(),
+  // Expense category that is really investing (e.g. "Stocks") — counted as invested, not spent.
+  investing: z.boolean().optional(),
 });
+
+/** One level only: the parent must be top-level, same kind, and not the category itself. */
+function checkParent(parentId: number | null | undefined, kind: string | undefined, selfId?: number) {
+  if (!parentId) return null;
+  if (parentId === selfId) throw new HttpError(400, "A category can't be its own parent");
+  const p = db.prepare("SELECT id, kind, parent_id FROM categories WHERE id = ? AND archived = 0").get(parentId) as { id: number; kind: string; parent_id: number | null } | undefined;
+  if (!p) throw new HttpError(400, "Parent category not found");
+  if (p.parent_id) throw new HttpError(400, "Subcategories can't have their own subcategories");
+  if (kind && p.kind !== kind) throw new HttpError(400, "Parent must be the same kind (expense / income)");
+  if (selfId && db.prepare("SELECT 1 FROM categories WHERE parent_id = ? AND archived = 0").get(selfId)) throw new HttpError(400, "This category has subcategories, so it must stay top-level");
+  return parentId;
+}
+
 core.post("/categories", async (c) => {
   const k = await body(c, categorySchema);
+  const parent = checkParent(k.parentId, k.kind);
+  // Subcategories inherit the parent's group so lists stay together.
+  const group = parent ? (db.prepare("SELECT group_name g FROM categories WHERE id = ?").get(parent) as { g: string }).g : k.group;
   const sort = (db.prepare("SELECT COALESCE(MAX(sort), 0) + 1 s FROM categories").get() as { s: number }).s;
-  const info = db.prepare("INSERT INTO categories(name, group_name, kind, icon, budget, sort) VALUES (?, ?, ?, ?, ?, ?)").run(k.name, k.group, k.kind, k.icon, k.budget, sort);
+  const info = db
+    .prepare("INSERT INTO categories(name, group_name, kind, icon, sort, parent_id, investing) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .run(k.name, group, k.kind, k.icon, sort, parent, k.investing ? 1 : 0);
   return c.json({ id: Number(info.lastInsertRowid) }, 201);
 });
 core.patch("/categories/:id", async (c) => {
   const id = idParam(c);
-  const k = await body(c, categorySchema.partial());
-  const map: Record<string, unknown> = { name: k.name, group_name: k.group, kind: k.kind, icon: k.icon, budget: k.budget };
+  const k = await body(c, categorySchema.partial().extend({ group: z.string().trim().min(1).max(40).optional(), kind: z.enum(["expense", "income"]).optional(), icon: z.string().max(40).optional() }));
+  const cur = db.prepare("SELECT kind FROM categories WHERE id = ?").get(id) as { kind: string } | undefined;
+  if (!cur) throw new HttpError(404, "Category not found");
+  const map: Record<string, unknown> = { name: k.name, group_name: k.group, kind: k.kind, icon: k.icon, investing: k.investing === undefined ? undefined : k.investing ? 1 : 0 };
+  if (k.parentId !== undefined) map.parent_id = checkParent(k.parentId, k.kind ?? cur.kind, id);
   const keys = Object.keys(map).filter((x) => map[x] !== undefined);
   if (keys.length) db.prepare(`UPDATE categories SET ${keys.map((x) => `${x} = @${x}`).join(", ")} WHERE id = @id`).run({ ...Object.fromEntries(keys.map((x) => [x, map[x]])), id });
   return c.json({ ok: true });
 });
 core.delete("/categories/:id", (c) => {
   const id = idParam(c);
-  db.prepare("UPDATE categories SET archived = 1 WHERE id = ?").run(id);
+  // Archiving a parent archives its subcategories too (their transactions keep them).
+  db.prepare("UPDATE categories SET archived = 1 WHERE id = ? OR parent_id = ?").run(id, id);
   return c.json({ ok: true });
-});
-
-// ── Budget ────────────────────────────────────────────────────────────────
-core.get("/budget", (c) => {
-  const month = monthParam(c.req.query("month"));
-  const { start, end, days } = monthBounds(month);
-  const spend = spendByCategory(start, end);
-  // 3-month average for context ("you usually spend ~$X here").
-  const avgStart = monthBounds(shiftMonth(month, -3)).start;
-  const avgEnd = monthBounds(shiftMonth(month, -1)).end;
-  const hist = spendByCategory(avgStart, avgEnd);
-  const cats = db.prepare("SELECT * FROM categories WHERE archived = 0 AND kind = 'expense' ORDER BY sort, id").all() as {
-    id: number;
-    name: string;
-    group_name: string;
-    icon: string;
-    budget: number;
-  }[];
-  const groups = new Map<string, { name: string; budget: number; spent: number; categories: unknown[] }>();
-  let budgeted = 0,
-    spent = 0;
-  for (const k of cats) {
-    const s = spend.get(k.id) ?? 0;
-    const g = groups.get(k.group_name) ?? { name: k.group_name, budget: 0, spent: 0, categories: [] };
-    g.categories.push({ id: k.id, name: k.name, icon: k.icon, budget: k.budget, spent: s, avg3: Math.round((hist.get(k.id) ?? 0) / 3) });
-    g.budget += k.budget;
-    g.spent += s;
-    groups.set(k.group_name, g);
-    budgeted += k.budget;
-    spent += s;
-  }
-  const uncategorized = spend.get(null) ?? 0;
-  spent += uncategorized;
-  const t = today();
-  const isCurrent = month === t.slice(0, 7);
-  const daysLeft = isCurrent ? days - Number(t.slice(8, 10)) + 1 : month > t.slice(0, 7) ? days : 0;
-  const remaining = budgeted - spent;
-  const cf = cashflow(start, end);
-  return c.json({
-    month,
-    days,
-    daysLeft,
-    summary: { budgeted, spent, remaining, income: cf.income, safeToSpend: daysLeft > 0 ? Math.max(0, Math.floor(remaining / daysLeft)) : null },
-    uncategorized,
-    groups: [...groups.values()],
-  });
 });
 
 // ── Transactions ──────────────────────────────────────────────────────────
@@ -355,11 +336,12 @@ core.get("/transactions", (c) => {
     Object.assign(params, { start: b.start, end: b.end });
   }
   if (q.q) {
-    where.push("(t.merchant LIKE @q OR t.note LIKE @q OR k.name LIKE @q)");
+    where.push("(t.merchant LIKE @q OR t.note LIKE @q OR k.name LIKE @q OR kp.name LIKE @q)");
     params.q = `%${q.q}%`;
   }
   if (q.categoryId) {
-    where.push("t.category_id = @cat");
+    // A parent category includes its subcategories.
+    where.push("(t.category_id = @cat OR t.category_id IN (SELECT id FROM categories WHERE parent_id = @cat))");
     params.cat = Number(q.categoryId);
   }
   if (q.accountId) {
@@ -374,9 +356,15 @@ core.get("/transactions", (c) => {
     where.push("t.source = @source");
     params.source = q.source;
   }
+  // Cash-flow ledger hides investing (broker / T-bill accounts, deposits into them, investing categories)
+  // unless asked for; looking at a single account always shows everything on it.
+  if (q.investing === "1") where.push(INVEST_ROW);
+  else if (q.flow === "1" && !q.accountId) where.push(`NOT ${INVEST_ROW}`);
   if (q.uncategorized === "1") where.push("t.category_id IS NULL AND t.kind IN ('expense','income')");
-  const sql = `SELECT t.*, a.name account_name, a.currency, a.institution, k.name category_name, k.icon category_icon
+  const sql = `SELECT t.*, a.name account_name, a.currency, a.institution, k.name category_name, kp.name category_parent,
+      COALESCE(k.icon, kp.icon) category_icon
     FROM transactions t JOIN accounts a ON a.id = t.account_id LEFT JOIN categories k ON k.id = t.category_id
+    LEFT JOIN categories kp ON kp.id = k.parent_id
     ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY t.date DESC, t.id DESC LIMIT ${Math.min(Number(q.limit) || 500, 2000)}`;
   return c.json(db.prepare(sql).all(params));
 });
@@ -484,16 +472,26 @@ core.get("/merchants", (c) => {
 
 // ── Spending analytics (powers Monthly / Yearly views and the "where it went" pies) ──
 /** Per-day income & spending (base cents) for a month — powers the cash-flow calendar. */
+/**
+ * Which income/expense rows to analyse. Everyday cash flow by default (investing excluded);
+ * `?accountId=` scopes to one account and shows all of its income & spending.
+ */
+function flowScope(accountId: string | undefined) {
+  const acc = Number(accountId);
+  return Number.isInteger(acc) && acc > 0 ? { sql: "t.kind IN ('income','expense') AND t.account_id = @acc", acc } : { sql: FLOW_ROW, acc: undefined };
+}
+
 core.get("/analytics/daily", (c) => {
   const month = monthParam(c.req.query("month"));
   const { start, end } = monthBounds(month);
+  const scope = flowScope(c.req.query("accountId"));
   const fx = fxRates();
   const rows = db
     .prepare(
       `SELECT t.date, t.kind, t.amount, a.currency FROM transactions t JOIN accounts a ON a.id = t.account_id
-       WHERE t.date BETWEEN ? AND ? AND t.kind IN ('income','expense')`,
+       WHERE t.date BETWEEN @start AND @end AND ${scope.sql}`,
     )
-    .all(start, end) as { date: string; kind: string; amount: number; currency: string }[];
+    .all({ start, end, acc: scope.acc }) as { date: string; kind: string; amount: number; currency: string }[];
   const days = new Map<string, { date: string; income: number; spent: number; count: number }>();
   for (const r of rows) {
     const d = days.get(r.date) ?? { date: r.date, income: 0, spent: 0, count: 0 };
@@ -506,37 +504,47 @@ core.get("/analytics/daily", (c) => {
   return c.json({ month, days: [...days.values()].sort((a, b) => a.date.localeCompare(b.date)) });
 });
 
+/**
+ * Monthly income & spending by category. `spend` / `earn` roll subcategories up into their parent
+ * (what the charts show); `spendSub` / `earnSub` keep the leaf categories for drill-down.
+ */
 core.get("/analytics/monthly", (c) => {
   const fx = fxRates();
+  const scope = flowScope(c.req.query("accountId"));
   const rows = db
     .prepare(
-      `SELECT substr(t.date, 1, 7) month, t.kind, t.category_id, SUM(t.amount) total, a.currency
-       FROM transactions t JOIN accounts a ON a.id = t.account_id
-       WHERE t.kind IN ('income','expense') GROUP BY month, t.kind, t.category_id, a.currency ORDER BY month`,
+      `SELECT substr(t.date, 1, 7) month, t.kind, t.category_id, k.parent_id, SUM(t.amount) total, a.currency
+       FROM transactions t JOIN accounts a ON a.id = t.account_id LEFT JOIN categories k ON k.id = t.category_id
+       WHERE ${scope.sql} GROUP BY month, t.kind, t.category_id, a.currency ORDER BY month`,
     )
-    .all() as { month: string; kind: string; category_id: number | null; total: number; currency: string }[];
-  const months = new Map<string, { month: string; income: number; spent: number; spend: Record<string, number>; earn: Record<string, number> }>();
+    .all({ acc: scope.acc }) as { month: string; kind: string; category_id: number | null; parent_id: number | null; total: number; currency: string }[];
+  type M = { month: string; income: number; spent: number; spend: Record<string, number>; earn: Record<string, number>; spendSub: Record<string, number>; earnSub: Record<string, number> };
+  const months = new Map<string, M>();
   const allTime = new Map<string, number>();
+  const add = (o: Record<string, number>, k: string, v: number) => (o[k] = (o[k] ?? 0) + v);
   for (const r of rows) {
-    const m = months.get(r.month) ?? { month: r.month, income: 0, spent: 0, spend: {}, earn: {} };
+    const m = months.get(r.month) ?? { month: r.month, income: 0, spent: 0, spend: {}, earn: {}, spendSub: {}, earnSub: {} };
     const v = toBase(r.total, r.currency, fx);
-    const key = String(r.category_id ?? "none");
+    const leaf = String(r.category_id ?? "none");
+    const key = r.parent_id ? String(r.parent_id) : leaf;
     if (r.kind === "income") {
       m.income += v;
-      m.earn[key] = (m.earn[key] ?? 0) + v;
+      add(m.earn, key, v);
+      add(m.earnSub, leaf, v);
     } else {
       m.spent -= v; // refunds (positive expense rows) reduce spend
-      m.spend[key] = (m.spend[key] ?? 0) - v;
+      add(m.spend, key, -v);
+      add(m.spendSub, leaf, -v);
       allTime.set(key, (allTime.get(key) ?? 0) - v);
     }
     months.set(r.month, m);
   }
   // Stable colour slots: the 7 biggest spending categories of all time get slots 1–7, the rest fold into "Other" (8).
   const ranked = [...allTime.entries()].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([k]) => k);
-  const cats = db.prepare("SELECT id, name, icon, group_name, kind FROM categories").all() as { id: number; name: string; icon: string; group_name: string; kind: string }[];
+  const cats = db.prepare("SELECT id, name, icon, group_name, kind, parent_id FROM categories").all() as { id: number; name: string; icon: string; group_name: string; kind: string; parent_id: number | null }[];
   const categories = [
-    ...cats.map((k) => ({ id: String(k.id), name: k.name, icon: k.icon, group: k.group_name, kind: k.kind, slot: ranked.indexOf(String(k.id)) })),
-    { id: "none", name: "Uncategorized", icon: "circle", group: "Other", kind: "expense", slot: ranked.indexOf("none") },
+    ...cats.map((k) => ({ id: String(k.id), name: k.name, icon: k.icon, group: k.group_name, kind: k.kind, parent: k.parent_id ? String(k.parent_id) : null, slot: ranked.indexOf(String(k.id)) })),
+    { id: "none", name: "Uncategorized", icon: "circle", group: "Other", kind: "expense", parent: null, slot: ranked.indexOf("none") },
   ].map((k) => ({ ...k, slot: k.slot >= 0 && k.slot < 7 ? k.slot + 1 : 8 }));
   return c.json({ months: [...months.values()], categories });
 });

@@ -172,3 +172,36 @@ export function bestNameMatch<T extends { id: number; name: string }>(name: stri
   // One shared word ("savings", "uob") isn't enough when the name has several.
   return score >= Math.min(2, toks.length) ? best : null;
 }
+
+// ── Per-row review (edit / remove before importing) ───────────────────────
+/** What the user changed on one preview row. `skip: false` restores a row removed in an earlier import. */
+export interface RowOverride {
+  skip?: boolean;
+  merchant?: string;
+  note?: string;
+}
+export type Overrides = Record<string, RowOverride>;
+export type RowStatus = "new" | "duplicate" | "skipped";
+
+/** external_ids the user removed in earlier imports — re-imports leave them out unless restored. */
+export const skippedIds = () => new Set((db.prepare("SELECT external_id FROM import_skips").all() as { external_id: string }[]).map((r) => r.external_id));
+
+/** Whether a not-yet-imported row should be left out: an explicit choice wins, else the remembered one. */
+export const isSkipped = (extId: string, overrides: Overrides, remembered: Set<string>) => overrides[extId]?.skip ?? remembered.has(extId);
+
+/** Persists removals / restorations; returns what changed so undo can put it back. */
+export function recordSkips(kind: string, candidates: string[], overrides: Overrides, remembered: Set<string>) {
+  const added: string[] = [],
+    restored: string[] = [];
+  const ins = db.prepare("INSERT OR IGNORE INTO import_skips(external_id, kind) VALUES (?, ?)");
+  const rm = db.prepare("DELETE FROM import_skips WHERE external_id = ?");
+  for (const id of new Set(candidates)) {
+    const skip = isSkipped(id, overrides, remembered);
+    if (skip && !remembered.has(id)) ins.run(id, kind), added.push(id);
+    else if (!skip && remembered.has(id)) rm.run(id), restored.push(id);
+  }
+  return { added, restored };
+}
+
+/** Edited text, trimmed and whitespace-collapsed, or the original when the user didn't change it. */
+export const edited = (value: string | undefined, fallback: string, max: number) => (value === undefined ? fallback : value.replace(/\s+/g, " ").trim()).slice(0, max);

@@ -12,7 +12,7 @@ export interface Slice {
 export const slotColor = (slot: number) => `var(--s${slot})`;
 
 /** Sum several months' category maps into one. */
-export function sumCategories(months: AnalyticsMonth[], field: "spend" | "earn" = "spend") {
+export function sumCategories(months: AnalyticsMonth[], field: "spend" | "earn" | "spendSub" | "earnSub" = "spend") {
   const out: Record<string, number> = {};
   for (const m of months) for (const [k, v] of Object.entries(m[field])) out[k] = (out[k] ?? 0) + v;
   return out;
@@ -62,12 +62,14 @@ export function byYear(months: AnalyticsMonth[]) {
   const map = new Map<string, AnalyticsMonth & { count: number }>();
   for (const m of months) {
     const y = m.month.slice(0, 4);
-    const agg = map.get(y) ?? { month: y, income: 0, spent: 0, spend: {}, earn: {}, count: 0 };
+    const agg: AnalyticsMonth & { count: number } = map.get(y) ?? { month: y, income: 0, spent: 0, spend: {}, earn: {}, spendSub: {}, earnSub: {}, count: 0 };
     agg.income += m.income;
     agg.spent += m.spent;
     agg.count++;
     for (const [k, v] of Object.entries(m.spend)) agg.spend[k] = (agg.spend[k] ?? 0) + v;
     for (const [k, v] of Object.entries(m.earn)) agg.earn[k] = (agg.earn[k] ?? 0) + v;
+    for (const [k, v] of Object.entries(m.spendSub ?? {})) agg.spendSub[k] = (agg.spendSub[k] ?? 0) + v;
+    for (const [k, v] of Object.entries(m.earnSub ?? {})) agg.earnSub[k] = (agg.earnSub[k] ?? 0) + v;
     map.set(y, agg);
   }
   return [...map.values()].sort((a, b) => a.month.localeCompare(b.month));

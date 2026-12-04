@@ -67,6 +67,8 @@ export interface Account {
   statement_day: number | null;
   due_day: number | null;
   credit_limit: number;
+  /** Credit-card cashback rules (JSON) — see src/lib/cashbackTypes.ts. */
+  rewards: string | null;
 }
 
 export interface CardCycle {
@@ -131,9 +133,12 @@ export interface Category {
   group_name: string;
   kind: "expense" | "income";
   icon: string;
-  budget: number;
   sort: number;
   uses?: number;
+  /** Set on subcategories (one level deep). */
+  parent_id: number | null;
+  /** Expense category that is really investing (e.g. "Stocks"): counted as invested, not spent. */
+  investing: number;
 }
 
 export type TxKind = "expense" | "income" | "transfer" | "adjustment";
@@ -153,6 +158,8 @@ export interface Transaction {
   institution: string | null;
   currency: string;
   category_name: string | null;
+  /** Parent category name when the category is a subcategory. */
+  category_parent: string | null;
   category_icon: string | null;
 }
 
@@ -180,6 +187,13 @@ export interface InboxItem {
   dup_amount?: number | null;
 }
 
+export interface Flow {
+  income: number;
+  spent: number;
+  invested: number;
+  saved: number;
+  kept: number;
+}
 export interface Delta {
   value: number | null;
   prev: number | null;
@@ -189,28 +203,12 @@ export interface Dashboard {
   kpis: { netWorth: Delta; cash: Delta; invested: Delta; savingsRate: Delta };
   assets: number;
   liabilities: number;
-  cashflow: { income: number; spent: number; surplus: number; savingsRate: number | null; prev: { income: number; spent: number; surplus: number }; comparedTo: string };
+  /** saved = income − spent (savings rate); invested = part of it moved into investments; kept = saved − invested. */
+  cashflow: Flow & { savingsRate: number | null; prev: Flow; comparedTo: string };
   allocation: { label: string; value: number }[];
   netWorthSeries: { date: string; value: number }[];
   inbox: { pending: number; items: InboxItem[] };
   topCategories: { id: number; name: string; icon: string; budget: number; spent: number }[];
-}
-
-export interface BudgetCategory {
-  id: number;
-  name: string;
-  icon: string;
-  budget: number;
-  spent: number;
-  avg3: number;
-}
-export interface Budget {
-  month: string;
-  days: number;
-  daysLeft: number;
-  summary: { budgeted: number; spent: number; remaining: number; income: number; safeToSpend: number | null };
-  uncategorized: number;
-  groups: { name: string; budget: number; spent: number; categories: BudgetCategory[] }[];
 }
 
 export interface Holding {
@@ -268,8 +266,12 @@ export interface AnalyticsMonth {
   month: string;
   income: number;
   spent: number;
+  /** By top-level category (subcategories rolled up). */
   spend: Record<string, number>;
   earn: Record<string, number>;
+  /** By leaf category, for drilling into a parent. */
+  spendSub: Record<string, number>;
+  earnSub: Record<string, number>;
 }
 export interface AnalyticsCategory {
   id: string;
@@ -277,6 +279,8 @@ export interface AnalyticsCategory {
   icon: string;
   group: string;
   kind: string;
+  /** Parent category id for subcategories. */
+  parent: string | null;
   slot: number;
 }
 export interface Portfolio {

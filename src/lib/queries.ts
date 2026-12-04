@@ -37,8 +37,13 @@ export function useAction<TArgs, TResult = unknown>(fn: (args: TArgs) => Promise
   });
 }
 
-export const useAnalytics = () =>
-  useQuery({ queryKey: ["analytics"], queryFn: () => api<{ months: AnalyticsMonth[]; categories: AnalyticsCategory[] }>("/analytics/monthly") });
+/** Monthly income/spending by category — everyday cash flow, or one account's when `accountId` is given. */
+export const useAnalytics = (accountId?: number) =>
+  useQuery({
+    queryKey: ["analytics", accountId ?? "all"],
+    queryFn: () => api<{ months: AnalyticsMonth[]; categories: AnalyticsCategory[] }>(`/analytics/monthly${accountId ? `?accountId=${accountId}` : ""}`),
+    placeholderData: keepPreviousData,
+  });
 export const useCards = () => useQuery({ queryKey: ["cards"], queryFn: () => api<CardSummary[]>("/cards") });
 export const usePlacements = () => useQuery({ queryKey: ["placements"], queryFn: () => api<Placement[]>("/placements") });
 export const usePerformance = () => useQuery({ queryKey: ["performance"], queryFn: () => api<{ days: PerfDay[]; rebuiltAt: string | null }>("/portfolio/performance") });

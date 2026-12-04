@@ -36,11 +36,21 @@ const accountTarget = z.union([
   z.object({ create: z.object({ name: z.string().max(80), type: z.string().max(20), currency: z.string().regex(/^[A-Z]{3}$/) }) }),
   z.null(),
 ]);
+/** Per-row review choices, keyed by preview row id. */
+const overrides = z
+  .record(
+    z.string().max(64),
+    z.object({ skip: z.boolean().optional(), merchant: z.string().max(200).optional(), note: z.string().max(1000).optional() }),
+  )
+  .refine((o) => Object.keys(o).length <= 50_000, "Too many row changes")
+  .default({});
 const mmMapping = z.object({
   accountMap: z.record(z.string(), accountTarget),
   categoryMap: z.record(z.string(), z.union([z.number().int().positive(), z.literal("create"), z.null()])),
+  subcategoryMap: z.record(z.string(), z.union([z.number().int().positive(), z.literal("create"), z.literal("parent")])).default({}),
+  overrides,
 });
-const brokerMapping = z.object({ symbolMap: z.record(z.string(), z.string().max(24)).default({}) });
+const brokerMapping = z.object({ symbolMap: z.record(z.string(), z.string().max(24)).default({}), overrides });
 
 fileImports.post("/import/moneymanager/preview", async (c) => {
   const { rows, filename } = await upload(c);
@@ -60,8 +70,8 @@ fileImports.post("/import/broker/commit", async (c) => {
   const { form, rows, filename } = await upload(c);
   const accountId = Number(form.accountId);
   if (!accountId) throw new HttpError(400, "Choose which brokerage account this file is for");
-  const { symbolMap } = jsonField(form.mapping, brokerMapping);
-  return c.json(await commitBroker(rows, filename, { accountId, symbolMap, depositAccountId: Number(form.depositAccountId) || null }), 201);
+  const { symbolMap, overrides } = jsonField(form.mapping, brokerMapping);
+  return c.json(await commitBroker(rows, filename, { accountId, symbolMap, overrides, depositAccountId: Number(form.depositAccountId) || null }), 201);
 });
 
 fileImports.get("/imports", (c) => c.json(listBatches()));

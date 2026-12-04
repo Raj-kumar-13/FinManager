@@ -1,12 +1,13 @@
-import { useRef, useState } from "react";
+import { Fragment, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { ArrowRight, CandlestickChart, FileSpreadsheet, FileUp, History, Undo2, Wallet } from "lucide-react";
-import { api, del, type Account } from "@/lib/api";
-import type { BrokerCommitResult, BrokerPreview, BrokerRecord, ImportBatch, MMCommitResult, MMMapping, MMPreview } from "@/lib/importTypes";
+import { api, del, type Account, type Category } from "@/lib/api";
+import type { BrokerCommitResult, BrokerPreview, BrokerRecord, BrokerRow, ImportBatch, MMCommitResult, MMMapping, MMPreview, MMRow, MMSubTarget, Overrides } from "@/lib/importTypes";
 import { useAccounts, useAction, useCategories } from "@/lib/queries";
 import { ACCOUNT_TYPE_LABEL, relTime, shortDate } from "@/lib/format";
 import { Badge, Button, Card, CardHeader, Field, Input, Money, Select, cx } from "./ui";
+import { ImportReview, isIncluded, overridesFor, reviewCounts } from "./FileImportReview";
 
 // ── Shared bits ───────────────────────────────────────────────────────────
 function DropZone({ accept, busy, title, hint, onFile, disabled }: { accept: string; busy: boolean; title: string; hint: string; onFile: (f: File) => void; disabled?: boolean }) {
@@ -90,6 +91,42 @@ const accountLabel = (a: Account) => `${a.institution ? `${a.institution} · ` :
 // ── Money Manager ─────────────────────────────────────────────────────────
 const MM_TYPES = ["checking", "savings", "credit_card", "cash", "brokerage", "retirement", "loan", "other"];
 
+const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/** Same-kind categories, each parent followed by its subcategories. */
+function orderedCats(categories: Category[], kind: string) {
+  const list = categories.filter((c) => c.kind === kind);
+  const tops = list.filter((c) => c.parent_id == null || !list.some((p) => p.id === c.parent_id));
+  return tops.flatMap((t) => [{ c: t, sub: false }, ...list.filter((c) => c.parent_id === t.id).map((c) => ({ c, sub: true }))]);
+}
+
+/** Where a Money Manager subcategory goes when you haven't picked: a same-named child of the chosen parent, else any same-named category, else a new subcategory. */
+function autoSub(categories: Category[], kind: string, parent: string, name: string): string {
+  const pid = Number(parent) || null;
+  const pool = categories.filter((c) => c.kind === kind && same(c.name, name) && c.id !== pid);
+  const hit = (pid ? pool.find((c) => c.parent_id === pid) : undefined) ?? pool[0];
+  if (hit) return String(hit.id);
+  if (parent === "none") return "parent";
+  if (pid && categories.find((c) => c.id === pid)?.parent_id != null) return "parent"; // one level only
+  return "create";
+}
+
+const mmSearch = (r: MMRow) => `${r.account} ${r.toAccount} ${r.category} ${r.subcategory} ${r.description} ${r.kind}`;
+const mmContext = (r: MMRow) =>
+  r.kind === "transfer" ? (
+    <span className="text-muted">
+      {r.account || "Outside"} → {r.toAccount || "Outside"}
+    </span>
+  ) : (
+    <span>
+      <span className="text-muted">{r.account}</span>
+      <span className="text-subtle"> · </span>
+      {r.kind === "adjustment" ? <span className="text-subtle">Balance edit</span> : [r.category, r.subcategory].filter(Boolean).join(" › ") || <span className="text-subtle">Uncategorised</span>}
+    </span>
+  );
+const mmAmount = (r: MMRow) => <Money cents={r.amount} currency={r.currency} tone={r.kind === "transfer" ? "muted" : "auto"} />;
+const mmBadge = (r: MMRow) => (r.kind === "transfer" ? <Badge>transfer</Badge> : r.kind === "adjustment" ? <Badge>balance edit</Badge> : r.kind === "income" ? <Badge tone="pos">income</Badge> : null);
+
 export function MoneyManagerImport() {
   const accounts = (useAccounts().data ?? []).filter((a) => !a.archived);
   const categories = useCategories().data ?? [];
@@ -99,6 +136,9 @@ export function MoneyManagerImport() {
   const [acc, setAcc] = useState<Record<string, string>>({}); // account id | "new" | "skip"
   const [accType, setAccType] = useState<Record<string, string>>({});
   const [cat, setCat] = useState<Record<string, string>>({}); // category id | "create" | "none"
+  const [sub, setSub] = useState<Record<string, string>>({}); // explicit choices: category id | "create" | "parent"
+  const [ov, setOv] = useState<Overrides>({});
+  const subValue = (catKey: string, kind: string, key: string, name: string) => sub[key] ?? autoSub(categories, kind, cat[catKey] ?? "create", name);
 
   const load = async (f: File) => {
     if (!/\.(xlsx|xls|csv)$/i.test(f.name)) return toast.error("Use the .xlsx (or .xls / .csv) file Money Manager exports");
@@ -110,6 +150,8 @@ export function MoneyManagerImport() {
       setAcc(Object.fromEntries(p.accounts.map((a) => [a.name, a.suggestion ? String(a.suggestion) : "new"])));
       setAccType(Object.fromEntries(p.accounts.map((a) => [a.name, a.guessedType])));
       setCat(Object.fromEntries(p.categories.map((c) => [c.key, c.suggestion ? String(c.suggestion) : "create"])));
+      setSub({});
+      setOv({});
     } catch (e) {
       toast.error((e as Error).message);
     } finally {
@@ -127,13 +169,22 @@ export function MoneyManagerImport() {
           ]),
         ),
         categoryMap: Object.fromEntries(preview!.categories.map((c) => [c.key, cat[c.key] === "create" ? "create" : cat[c.key] === "none" ? null : Number(cat[c.key])])),
+        subcategoryMap: Object.fromEntries(
+          preview!.categories.flatMap((c) =>
+            c.subcategories.map((s): [string, MMSubTarget] => {
+              const v = subValue(c.key, c.kind, s.key, s.name);
+              return [s.key, v === "create" || v === "parent" ? v : Number(v)];
+            }),
+          ),
+        ),
+        overrides: overridesFor(preview!.rows, ov),
       };
       return upload<MMCommitResult>("/import/moneymanager/commit", file!, { mapping: JSON.stringify(mapping) });
     },
     {
       success: (r) => {
         const n = r.inserted.expense + r.inserted.income + r.inserted.transfer + r.inserted.adjustment;
-        return `Imported ${n} transactions${r.duplicates ? ` · ${r.duplicates} already here` : ""}${r.createdAccounts.length ? ` · ${r.createdAccounts.length} new accounts` : ""}`;
+        return `Imported ${n} transactions${r.removed ? ` · ${r.removed} left out` : ""}${r.duplicates ? ` · ${r.duplicates} already here` : ""}${r.createdAccounts.length ? ` · ${r.createdAccounts.length} new accounts` : ""}`;
       },
     },
   );
@@ -157,7 +208,8 @@ export function MoneyManagerImport() {
               <>
                 In Money Manager open <b className="text-fg">Settings → Backup → Export data to Excel</b>, pick the period, and share the file to your computer (email, Drive…).
               </>,
-              "Drop it here. You'll see what was found and map each Money Manager account and category to FinManager ones (or create them).",
+              "Drop it here. Map each Money Manager account, category and subcategory to FinManager ones (or create them).",
+              "Review every row: fix descriptions or notes, or untick rows you don't want. Rows you leave out stay out of future imports too.",
               "Transfers between accounts become transfers; balance edits are skipped unless you map them. One click undoes the whole import.",
             ]}
           />
@@ -165,8 +217,10 @@ export function MoneyManagerImport() {
       </div>
     );
 
-  const inserted = preview.counts.expense + preview.counts.income + preview.counts.transfer + preview.counts.adjustment;
-  const catOptions = (kind: string) => categories.filter((c) => c.kind === kind);
+  const live = { expense: 0, income: 0, transfer: 0, adjustment: 0 };
+  for (const r of preview.rows) if (isIncluded(r, ov)) live[r.kind]++;
+  const rc = reviewCounts(preview.rows, ov);
+  const inserted = rc.included;
 
   return (
     <div className="space-y-4 md:space-y-5">
@@ -182,16 +236,16 @@ export function MoneyManagerImport() {
           </Button>
         </div>
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
-          <Stat label="Expenses" value={preview.counts.expense} />
-          <Stat label="Income" value={preview.counts.income} />
-          <Stat label="Transfers" value={preview.counts.transfer} />
-          <Stat label="Balance edits" value={preview.counts.adjustment} tone="muted" />
+          <Stat label="Expenses" value={live.expense} />
+          <Stat label="Income" value={live.income} />
+          <Stat label="Transfers" value={live.transfer} />
+          <Stat label="Balance edits" value={live.adjustment} tone="muted" />
           <Stat label="Already imported" value={preview.duplicates} tone="muted" />
-          <Stat label="Unreadable rows" value={preview.skipped} tone={preview.skipped ? "warn" : "muted"} />
+          <Stat label={rc.removed ? "Removed by you" : "Unreadable rows"} value={rc.removed || preview.skipped} tone={rc.removed || preview.skipped ? "warn" : "muted"} />
         </div>
       </Card>
 
-      {inserted === 0 ? (
+      {rc.candidates === 0 ? (
         <Card className="p-6 text-center text-sm text-muted">Everything in this file is already in FinManager — nothing new to import.</Card>
       ) : (
         <>
@@ -249,10 +303,10 @@ export function MoneyManagerImport() {
             </Card>
 
             <Card className="overflow-hidden">
-              <CardHeader title="Categories" subtitle="Subcategories that match a FinManager category by name use it automatically" />
-              <div className="max-h-[420px] overflow-auto">
+              <CardHeader title="Categories" subtitle="Money Manager subcategories become FinManager subcategories under the category you pick" />
+              <div className="max-h-[520px] overflow-auto">
                 <table className="w-full min-w-[480px] text-sm">
-                  <thead className="sticky top-0 bg-surface">
+                  <thead className="sticky top-0 z-10 bg-surface">
                     <tr className={tableHead}>
                       <Th>Money Manager</Th>
                       <Th />
@@ -260,33 +314,85 @@ export function MoneyManagerImport() {
                     </tr>
                   </thead>
                   <tbody>
-                    {preview.categories.map((c) => (
-                      <tr key={c.key} className="border-b border-border/60 last:border-0">
-                        <td className="px-3 py-2">
-                          <div className="flex items-center gap-1.5 font-medium">
-                            {c.name}
-                            <Badge tone={c.kind === "income" ? "pos" : "neutral"}>{c.kind}</Badge>
-                          </div>
-                          <div className="max-w-56 truncate text-[11px] text-subtle" title={c.subcategories.join(", ")}>
-                            {c.rows} rows{c.subcategories.length ? ` · ${c.subcategories.join(", ")}` : ""}
-                          </div>
-                        </td>
-                        <td className="px-1 text-subtle">
-                          <ArrowRight className="size-3.5" />
-                        </td>
-                        <td className="px-3 py-2">
-                          <Select value={cat[c.key] ?? "create"} onChange={(e) => setCat({ ...cat, [c.key]: e.target.value })} className="w-full min-w-44">
-                            <option value="create">+ Create “{c.name}”</option>
-                            {catOptions(c.kind).map((x) => (
-                              <option key={x.id} value={x.id}>
-                                {x.name}
-                              </option>
-                            ))}
-                            <option value="none">Leave uncategorised</option>
-                          </Select>
-                        </td>
-                      </tr>
-                    ))}
+                    {preview.categories.map((c) => {
+                      const parent = cat[c.key] ?? "create";
+                      const parentCat = categories.find((x) => String(x.id) === parent);
+                      const parentName = parent === "create" ? c.name : parentCat?.name;
+                      const canCreate = parent === "create" || (parentCat != null && parentCat.parent_id == null);
+                      return (
+                        <Fragment key={c.key}>
+                          <tr className={cx("border-border/60", !c.subcategories.length && "border-b")}>
+                            <td className="px-3 py-2">
+                              <div className="flex items-center gap-1.5 font-medium">
+                                {c.name}
+                                <Badge tone={c.kind === "income" ? "pos" : "neutral"}>{c.kind}</Badge>
+                              </div>
+                              <div className="text-[11px] text-subtle">
+                                {c.rows} rows{c.subcategories.length ? ` · ${c.subcategories.length} subcategories` : ""}
+                              </div>
+                            </td>
+                            <td className="px-1 text-subtle">
+                              <ArrowRight className="size-3.5" />
+                            </td>
+                            <td className="px-3 py-2">
+                              <Select value={parent} onChange={(e) => setCat({ ...cat, [c.key]: e.target.value })} className="w-full min-w-44" aria-label={`FinManager category for ${c.name}`}>
+                                <option value="create">+ Create “{c.name}”</option>
+                                {orderedCats(categories, c.kind).map(({ c: x, sub: isSub }) => (
+                                  <option key={x.id} value={x.id}>
+                                    {isSub ? `\u00a0\u00a0\u00a0↳ ${x.name}` : x.name}
+                                  </option>
+                                ))}
+                                <option value="none">Leave uncategorised</option>
+                              </Select>
+                            </td>
+                          </tr>
+                          {c.subcategories.map((s, i) => {
+                            const v = subValue(c.key, c.kind, s.key, s.name);
+                            const children = categories.filter((x) => x.kind === c.kind && parentCat && x.parent_id === parentCat.id);
+                            const others = orderedCats(categories, c.kind).filter(({ c: x }) => !children.some((ch) => ch.id === x.id) && String(x.id) !== parent);
+                            return (
+                              <tr key={s.key} className={cx("border-border/60", i === c.subcategories.length - 1 && "border-b")}>
+                                <td className="py-1 pr-3 pl-7 text-xs">
+                                  <span className="text-subtle">↳ </span>
+                                  {s.name}
+                                  <span className="text-subtle"> · {s.rows}</span>
+                                </td>
+                                <td className="px-1 text-subtle">
+                                  <ArrowRight className="size-3" />
+                                </td>
+                                <td className="px-3 py-1">
+                                  <Select
+                                    value={v}
+                                    onChange={(e) => setSub({ ...sub, [s.key]: e.target.value })}
+                                    className={cx("h-8 w-full min-w-44 text-xs", sub[s.key] === undefined && "text-muted")}
+                                    aria-label={`FinManager category for ${c.name} › ${s.name}`}
+                                  >
+                                    {canCreate && <option value="create">+ New subcategory “{s.name}”{parentName ? ` under ${parentName}` : ""}</option>}
+                                    {children.length > 0 && (
+                                      <optgroup label={`Under ${parentCat!.name}`}>
+                                        {children.map((x) => (
+                                          <option key={x.id} value={x.id}>
+                                            {x.name}
+                                          </option>
+                                        ))}
+                                      </optgroup>
+                                    )}
+                                    <option value="parent">{parent === "none" ? "Uncategorised" : `Just “${parentName ?? c.name}”`} (subcategory in note)</option>
+                                    <optgroup label="Other categories">
+                                      {others.map(({ c: x, sub: isSub }) => (
+                                        <option key={x.id} value={x.id}>
+                                          {isSub ? `${categories.find((pp) => pp.id === x.parent_id)?.name ?? ""} › ${x.name}` : x.name}
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                  </Select>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </Fragment>
+                      );
+                    })}
                     {!preview.categories.length && (
                       <tr>
                         <td colSpan={3} className="px-3 py-4 text-center text-xs text-muted">
@@ -300,43 +406,25 @@ export function MoneyManagerImport() {
             </Card>
           </div>
 
-          <Card className="overflow-hidden">
-            <CardHeader title="Latest rows" subtitle={`Showing ${preview.sample.length} of ${inserted} new transactions`} />
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[640px] text-sm">
-                <thead>
-                  <tr className={tableHead}>
-                    <Th>Date</Th>
-                    <Th>Account</Th>
-                    <Th>Category</Th>
-                    <Th>Note</Th>
-                    <Th right>Amount</Th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {preview.sample.map((r, i) => (
-                    <tr key={i} className="border-b border-border/60 last:border-0">
-                      <td className="px-3 py-2 text-xs whitespace-nowrap text-muted">{shortDate(r.date)}</td>
-                      <td className="px-3 py-2 text-xs">{r.kind === "transfer" ? `${r.account || "Outside"} → ${r.toAccount || "Outside"}` : r.account}</td>
-                      <td className="px-3 py-2 text-xs text-muted">{r.kind === "transfer" ? "Transfer" : r.kind === "adjustment" ? "Balance edit" : [r.category, r.subcategory].filter(Boolean).join(" · ")}</td>
-                      <td className="max-w-64 truncate px-3 py-2">{r.note || r.description}</td>
-                      <td className="px-3 py-2 text-right">
-                        <Money cents={r.amount} currency={r.currency} tone={r.kind === "transfer" ? "muted" : "auto"} />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </Card>
+          <ImportReview
+            rows={preview.rows}
+            overrides={ov}
+            onChange={setOv}
+            searchText={mmSearch}
+            context={mmContext}
+            amount={mmAmount}
+            badge={mmBadge}
+            merchantLabel="Description"
+            noun="transactions"
+          />
 
           <div className="flex flex-wrap items-center justify-end gap-3">
             <span className="text-xs text-subtle">You can undo the whole import afterwards.</span>
             <Button variant="ghost" onClick={reset}>
               Cancel
             </Button>
-            <Button variant="primary" size="lg" loading={commit.isPending} onClick={() => commit.mutateAsync(undefined).then(reset, () => {})}>
-              Import {inserted} transactions
+            <Button variant="primary" size="lg" disabled={inserted === 0} loading={commit.isPending} onClick={() => commit.mutateAsync(undefined).then(reset, () => {})}>
+              Import {inserted.toLocaleString()} transactions
             </Button>
           </div>
         </>
@@ -356,50 +444,41 @@ const FORMAT_LABEL: Record<string, string> = {
 /** Amount with its currency code — broker files mix USD, SGD, HKD… so "$" alone is ambiguous. */
 const amt = (n: number, cur: string) => `${n.toLocaleString("en-SG", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}${cur ? ` ${cur}` : ""}`;
 
-function RecordRow({ r }: { r: BrokerRecord }) {
-  if (r.kind === "trade")
-    return (
+const brokerKind = (r: BrokerRecord) => (r.kind === "trade" ? r.side : r.kind === "dividend" ? "dividend" : r.cashKind);
+const brokerSearch = (r: BrokerRow) => `${brokerKind(r)} ${r.kind === "cash" ? r.description : `${r.symbol} ${r.name}`} ${r.currency}`;
+const brokerContext = (r: BrokerRow) => (
+  <span className="flex items-center gap-1.5">
+    <Badge tone={r.kind === "trade" ? (r.side === "buy" ? "accent" : "warn") : r.kind === "dividend" ? "pos" : "neutral"}>{brokerKind(r)}</Badge>
+    {r.kind !== "cash" && (
+      <span className="min-w-0 truncate">
+        <b className="font-medium">{r.symbol}</b>
+        {r.name && <span className="text-subtle"> · {r.name}</span>}
+      </span>
+    )}
+  </span>
+);
+const brokerReadonly = (r: BrokerRow) =>
+  r.kind === "trade" ? (
+    <span className="num text-xs text-muted" data-private>
+      {r.quantity.toLocaleString()} @ {amt(r.price, r.currency)}
+    </span>
+  ) : r.kind === "dividend" ? (
+    <span className="text-xs text-muted">Dividend{r.tax ? ` · ${amt(r.tax, r.currency)} tax withheld` : ""}</span>
+  ) : null;
+const brokerAmount = (r: BrokerRow) => (
+  <span className="num whitespace-nowrap" data-private>
+    {r.kind === "trade" ? (
       <>
-        <td className="px-3 py-2">
-          <Badge tone={r.side === "buy" ? "accent" : "warn"}>{r.side}</Badge>
-        </td>
-        <td className="px-3 py-2 font-medium">{r.symbol}</td>
-        <td className="num px-3 py-2 text-right whitespace-nowrap" data-private>
-          {r.quantity.toLocaleString()} @ {amt(r.price, r.currency)}
-        </td>
-        <td className="num px-3 py-2 text-right whitespace-nowrap text-muted" data-private>
-          {r.fees ? amt(r.fees, r.currency) : "—"}
-        </td>
+        {amt(r.quantity * r.price, r.currency)}
+        <span className="block text-[11px] text-subtle">{r.fees ? `fees ${amt(r.fees, r.currency)}` : "no fees"}</span>
       </>
-    );
-  if (r.kind === "dividend")
-    return (
-      <>
-        <td className="px-3 py-2">
-          <Badge tone="pos">dividend</Badge>
-        </td>
-        <td className="px-3 py-2 font-medium">{r.symbol}</td>
-        <td className="num px-3 py-2 text-right whitespace-nowrap" data-private>
-          {amt(r.amount, r.currency)}
-        </td>
-        <td className="num px-3 py-2 text-right whitespace-nowrap text-muted" data-private>
-          {r.tax ? `${amt(r.tax, r.currency)} tax` : "—"}
-        </td>
-      </>
-    );
-  return (
-    <>
-      <td className="px-3 py-2">
-        <Badge>{r.cashKind}</Badge>
-      </td>
-      <td className="max-w-56 truncate px-3 py-2 text-xs text-muted">{r.description}</td>
-      <td className="num px-3 py-2 text-right whitespace-nowrap" data-private>
-        {amt(r.amount, r.currency)}
-      </td>
-      <td className="px-3 py-2" />
-    </>
-  );
-}
+    ) : (
+      amt(r.amount, r.currency)
+    )}
+  </span>
+);
+const brokerBadge = (r: BrokerRow) => (r.status === "fees" ? <Badge tone="pos" title="Matches a trade you typed by hand — importing fills in its fees">fills fees</Badge> : null);
+const brokerEditable = (r: BrokerRow) => r.kind === "cash";
 
 export function BrokerImport() {
   const all = (useAccounts().data ?? []).filter((a) => !a.archived);
@@ -411,6 +490,7 @@ export function BrokerImport() {
   const [accountId, setAccountId] = useState<string>("");
   const [depositFrom, setDepositFrom] = useState<string>("");
   const [symbols, setSymbols] = useState<Record<string, string>>({});
+  const [ov, setOv] = useState<Overrides>({});
 
   const load = async (f: File, acct = accountId) => {
     if (!/\.(csv|txt|xlsx|xls)$/i.test(f.name)) return toast.error("Use a .csv (or .xlsx) export from your broker");
@@ -421,6 +501,8 @@ export function BrokerImport() {
       setPreview(p);
       if (!acct && p.accountId) setAccountId(String(p.accountId));
       setSymbols((prev) => Object.fromEntries(p.symbols.map((s) => [s.raw, prev[s.raw] ?? s.suggested])));
+      // Keep review choices when only the target account changed (same file, same row ids).
+      if (f !== file) setOv({});
     } catch (e) {
       toast.error((e as Error).message);
     } finally {
@@ -432,12 +514,19 @@ export function BrokerImport() {
     () =>
       upload<BrokerCommitResult>("/import/broker/commit", file!, {
         accountId,
-        mapping: JSON.stringify({ symbolMap: symbols }),
+        mapping: JSON.stringify({ symbolMap: symbols, overrides: overridesFor(preview!.rows, ov) }),
         ...(depositFrom ? { depositAccountId: depositFrom } : {}),
       }),
     {
       success: (r) =>
-        [`Imported ${r.trades} trades`, r.dividends && `${r.dividends} dividends`, r.cash && `${r.cash} cash movements`, r.feesUpdated && `fees added to ${r.feesUpdated} existing trades`, r.duplicates && `${r.duplicates} already here`]
+        [
+          `Imported ${r.trades} trades`,
+          r.dividends && `${r.dividends} dividends`,
+          r.cash && `${r.cash} cash movements`,
+          r.feesUpdated && `fees added to ${r.feesUpdated} existing trades`,
+          r.removed && `${r.removed} left out`,
+          r.duplicates && `${r.duplicates} already here`,
+        ]
           .filter(Boolean)
           .join(" · "),
     },
@@ -479,7 +568,15 @@ export function BrokerImport() {
       </div>
     );
 
-  const c = preview.counts;
+  const c = { buys: 0, sells: 0, dividends: 0, deposits: 0, fees: 0, interest: 0 };
+  let feeFills = 0;
+  for (const r of preview.rows) {
+    if (!isIncluded(r, ov)) continue;
+    if (r.status === "fees") feeFills++;
+    else if (r.kind === "trade") c[r.side === "buy" ? "buys" : "sells"]++;
+    else if (r.kind === "dividend") c.dividends++;
+    else c[r.cashKind === "deposit" ? "deposits" : r.cashKind === "fee" ? "fees" : "interest"]++;
+  }
   const total = c.buys + c.sells + c.dividends + c.deposits + c.fees + c.interest;
   return (
     <div className="space-y-4 md:space-y-5">
@@ -502,7 +599,7 @@ export function BrokerImport() {
           <Stat label="Dividends" value={c.dividends} />
           <Stat label="Deposits / withdrawals" value={c.deposits} />
           <Stat label="Fees & interest" value={c.fees + c.interest} />
-          <Stat label="Fees filled in" value={preview.feesUpdatable} tone={preview.feesUpdatable ? "pos" : "muted"} />
+          <Stat label="Fees filled in" value={feeFills} tone={feeFills ? "pos" : "muted"} />
           <Stat label="Already imported" value={preview.duplicates} tone="muted" />
         </div>
         {(preview.feeTotals.length > 0 || preview.skipped.length > 0) && (
@@ -524,94 +621,81 @@ export function BrokerImport() {
         )}
       </Card>
 
-      <div className="grid gap-4 md:gap-5 xl:grid-cols-[1fr_1.3fr]">
-        <Card className="p-5">
-          <div className="grid gap-3">
-            <Field label="Import into">
-              <Select
-                value={accountId}
-                onChange={(e) => {
-                  setAccountId(e.target.value);
-                  if (file && e.target.value) load(file, e.target.value);
-                }}
-              >
-                <option value="">Choose brokerage account…</option>
-                {brokers.map((a) => (
+      <Card className="p-5">
+        <div className="grid gap-3 md:grid-cols-2">
+          <Field label="Import into">
+            <Select
+              value={accountId}
+              onChange={(e) => {
+                setAccountId(e.target.value);
+                if (file && e.target.value) load(file, e.target.value);
+              }}
+            >
+              <option value="">Choose brokerage account…</option>
+              {brokers.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {accountLabel(a)} · {a.currency}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          {c.deposits > 0 && (
+            <Field label="Deposits came from" hint="Pick your bank to record both sides of each transfer.">
+              <Select value={depositFrom} onChange={(e) => setDepositFrom(e.target.value)}>
+                <option value="">Outside FinManager (deposit only)</option>
+                {banks.map((a) => (
                   <option key={a.id} value={a.id}>
-                    {accountLabel(a)} · {a.currency}
+                    {accountLabel(a)}
                   </option>
                 ))}
               </Select>
             </Field>
-            {c.deposits > 0 && (
-              <Field label="Deposits came from" hint="Pick your bank to record both sides of each transfer.">
-                <Select value={depositFrom} onChange={(e) => setDepositFrom(e.target.value)}>
-                  <option value="">Outside FinManager (deposit only)</option>
-                  {banks.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {accountLabel(a)}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-            )}
-          </div>
-          {preview.symbols.length > 0 && (
-            <div className="mt-5">
-              <div className="mb-2 text-[11px] font-medium tracking-wide text-subtle uppercase">Symbols → Yahoo Finance</div>
-              <div className="max-h-80 space-y-1.5 overflow-auto pr-1">
-                {preview.symbols.map((s) => (
-                  <div key={s.raw} className="flex items-center gap-2">
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm font-medium">{s.raw}</div>
-                      <div className="truncate text-[11px] text-subtle">
-                        {s.name || "—"} · {s.count}×{s.currency ? ` · ${s.currency}` : ""}
-                      </div>
-                    </div>
-                    <ArrowRight className="size-3.5 shrink-0 text-subtle" />
-                    <div className="w-32 shrink-0">
-                      <Input value={symbols[s.raw] ?? s.suggested} onChange={(e) => setSymbols({ ...symbols, [s.raw]: e.target.value.toUpperCase() })} className="num h-8 text-xs" aria-label={`Yahoo symbol for ${s.raw}`} />
-                    </div>
-                    <span className="w-12 shrink-0">{s.known && (symbols[s.raw] ?? s.suggested) === s.suggested && <Badge tone="pos" title="Already in your portfolio">known</Badge>}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
           )}
-        </Card>
-
-        <Card className="overflow-hidden">
-          <CardHeader title="Latest rows" subtitle={total ? `Showing ${preview.sample.length} of ${total} new rows` : "Nothing new in this file"} />
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[520px] text-sm">
-              <thead>
-                <tr className={tableHead}>
-                  <Th>Date</Th>
-                  <Th>Type</Th>
-                  <Th>Symbol</Th>
-                  <Th right>Amount</Th>
-                  <Th right>Fees</Th>
-                </tr>
-              </thead>
-              <tbody>
-                {preview.sample.map((r, i) => (
-                  <tr key={i} className="border-b border-border/60 last:border-0">
-                    <td className="px-3 py-2 text-xs whitespace-nowrap text-muted">{shortDate(r.date)}</td>
-                    <RecordRow r={r} />
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        </div>
+        {preview.symbols.length > 0 && (
+          <div className="mt-5">
+            <div className="mb-2 text-[11px] font-medium tracking-wide text-subtle uppercase">Symbols → Yahoo Finance</div>
+            <div className="grid max-h-80 gap-x-6 gap-y-1.5 overflow-auto pr-1 md:grid-cols-2">
+              {preview.symbols.map((s) => (
+                <div key={s.raw} className="flex items-center gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm font-medium">{s.raw}</div>
+                    <div className="truncate text-[11px] text-subtle">
+                      {s.name || "—"} · {s.count}×{s.currency ? ` · ${s.currency}` : ""}
+                    </div>
+                  </div>
+                  <ArrowRight className="size-3.5 shrink-0 text-subtle" />
+                  <div className="w-32 shrink-0">
+                    <Input value={symbols[s.raw] ?? s.suggested} onChange={(e) => setSymbols({ ...symbols, [s.raw]: e.target.value.toUpperCase() })} className="num h-8 text-xs" aria-label={`Yahoo symbol for ${s.raw}`} />
+                  </div>
+                  <span className="w-12 shrink-0">{s.known && (symbols[s.raw] ?? s.suggested) === s.suggested && <Badge tone="pos" title="Already in your portfolio">known</Badge>}</span>
+                </div>
+              ))}
+            </div>
           </div>
-        </Card>
-      </div>
+        )}
+      </Card>
+
+
+      <ImportReview
+        rows={preview.rows}
+        overrides={ov}
+        onChange={setOv}
+        searchText={brokerSearch}
+        context={brokerContext}
+        amount={brokerAmount}
+        badge={brokerBadge}
+        merchantEditable={brokerEditable}
+        readonlyMerchant={brokerReadonly}
+        merchantLabel="Description"
+      />
 
       <div className="flex flex-wrap items-center justify-end gap-3">
         <Button variant="ghost" onClick={reset}>
           Cancel
         </Button>
-        <Button variant="primary" size="lg" disabled={!accountId || (total === 0 && !preview.feesUpdatable)} loading={commit.isPending} onClick={() => commit.mutateAsync(undefined).then(reset, () => {})}>
-          Import {total} rows{preview.feesUpdatable ? ` + fill ${preview.feesUpdatable} fees` : ""}
+        <Button variant="primary" size="lg" disabled={!accountId || (total === 0 && !feeFills)} loading={commit.isPending} onClick={() => commit.mutateAsync(undefined).then(reset, () => {})}>
+          Import {total.toLocaleString()} rows{feeFills ? ` + fill ${feeFills} fees` : ""}
         </Button>
       </div>
     </div>

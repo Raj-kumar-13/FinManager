@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import * as Popover from "@radix-ui/react-popover";
-import { Archive, Landmark, Plus, Scale } from "lucide-react";
+import { Archive, Landmark, Pencil, Plus, Scale } from "lucide-react";
 import { del, patch, post, type Account, type AccountType } from "@/lib/api";
 import { useAccounts, useAction, useCards, useMeta, useNetWorth } from "@/lib/queries";
 import { CreditCardTile } from "@/components/CreditCards";
@@ -27,6 +27,7 @@ export default function NetWorth() {
   const [params, setParams] = useSearchParams();
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<Account | null>(null);
+  const nav = useNavigate();
   useEffect(() => {
     if (params.get("new")) {
       setAdding(true);
@@ -116,7 +117,12 @@ export default function NetWorth() {
               <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
                 {accts.map((a) => {
                   const card = isCards ? cards.find((c) => c.id === a.id) : undefined;
-                  return card ? <CreditCardTile key={a.id} c={card} onEdit={() => setEditing(a)} action={<ReconcileButton a={a} />} /> : <AccountCard key={a.id} a={a} onEdit={() => setEditing(a)} />;
+                  const open = () => nav(`/cashflow?account=${a.id}`);
+                  return card ? (
+                    <CreditCardTile key={a.id} c={card} onEdit={() => setEditing(a)} onOpen={open} action={<ReconcileButton a={a} />} />
+                  ) : (
+                    <AccountCard key={a.id} a={a} onEdit={() => setEditing(a)} onOpen={open} />
+                  );
                 })}
               </div>
             </section>
@@ -175,25 +181,39 @@ export default function NetWorth() {
   );
 }
 
-function AccountCard({ a, onEdit }: { a: Account; onEdit: () => void }) {
+/** Tapping the card opens its transactions & spending; edit / reconcile are separate buttons. */
+function AccountCard({ a, onEdit, onOpen }: { a: Account; onEdit: () => void; onOpen: () => void }) {
   const Icon = ACCOUNT_ICONS[a.type] ?? Landmark;
   const native = a.currency !== useMeta().data?.baseCurrency;
   const displayBalance = a.isLiability ? Math.abs(a.valueBase) : a.valueBase;
   return (
-    <Card className="group flex flex-col p-4 transition-colors hover:border-border-strong">
+    <Card
+      className="group flex cursor-pointer flex-col p-4 transition-colors hover:border-border-strong focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+      role="link"
+      tabIndex={0}
+      aria-label={`${a.name} — show transactions`}
+      onClick={onOpen}
+      onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && e.target === e.currentTarget && (e.preventDefault(), onOpen())}
+    >
       <div className="flex items-start gap-3">
         <span className="grid size-9 shrink-0 place-items-center rounded-xl text-white" style={{ background: a.color ?? "var(--surface-3)" }}>
           <Icon className="size-4" />
         </span>
-        <button type="button" onClick={onEdit} className="min-w-0 flex-1 text-left">
+        <div className="min-w-0 flex-1">
           <div className="truncate text-sm font-semibold">{a.name}</div>
           <div className="truncate text-xs text-subtle">
             {a.institution ? `${a.institution} · ` : ""}
             {ACCOUNT_TYPE_LABEL[a.type]}
             {native ? ` · ${a.currency}` : ""}
           </div>
-        </button>
-        <ReconcileButton a={a} />
+        </div>
+        {/* Inner controls (and their popovers, which bubble through React portals) don't open the account. */}
+        <div className="flex shrink-0 items-center gap-1" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+          <button type="button" onClick={onEdit} aria-label={`Edit ${a.name}`} className="grid size-8 place-items-center rounded-lg text-subtle hover:bg-surface-2 hover:text-fg">
+            <Pencil className="size-3.5" />
+          </button>
+          <ReconcileButton a={a} />
+        </div>
       </div>
       <div className="mt-4 flex items-end justify-between gap-3">
         <div>

@@ -34,7 +34,7 @@ export default function Dashboard() {
 
   if (q.isLoading || !d) return <DashboardSkeleton />;
   const cf = d.cashflow;
-  const maxFlow = Math.max(cf.income, cf.spent, 1);
+  const maxFlow = Math.max(cf.income, cf.spent, Math.abs(cf.invested), Math.abs(cf.kept), 1);
   const spark30 = d.netWorthSeries.slice(-30).map((p) => p.value);
   const isCurrent = month === localToday().slice(0, 7);
 
@@ -80,7 +80,7 @@ export default function Dashboard() {
         <Card>
           <CardHeader
             title={`Cash flow · ${monthLabel(month)}`}
-            subtitle={`${isCurrent ? "Month to date" : "Full month"} · vs ${cf.comparedTo} · transfers excluded`}
+            subtitle={`${isCurrent ? "Month to date" : "Full month"} · vs ${cf.comparedTo}`}
             action={
               <Link to="/cashflow" className="inline-flex items-center gap-1 text-xs font-medium text-accent-fg hover:underline">
                 Breakdown <ArrowRight className="size-3" />
@@ -90,7 +90,35 @@ export default function Dashboard() {
           <div className="space-y-3.5 px-5 pb-4">
             <FlowBar label="Income" cents={cf.income} prev={cf.prev.income} max={maxFlow} color="bg-pos" />
             <FlowBar label="Spent" cents={-cf.spent} prev={-cf.prev.spent} max={maxFlow} color="bg-neg" invert />
-            <FlowBar label={cf.surplus >= 0 ? "Surplus" : "Shortfall"} cents={cf.surplus} prev={cf.prev.surplus} max={maxFlow} color={cf.surplus >= 0 ? "bg-accent" : "hatch bg-neg/30"} noDelta />
+            <FlowBar
+              label={cf.invested >= 0 ? "Invested" : "Taken out of investments"}
+              hint="Moved into brokers, T-bills & deposits"
+              cents={cf.invested}
+              prev={cf.prev.invested}
+              max={maxFlow}
+              color="bg-[var(--s2)]"
+            />
+            <FlowBar
+              label={cf.kept >= 0 ? "Savings" : "Drawn from savings"}
+              hint="Left over as cash after spending and investing"
+              cents={cf.kept}
+              prev={cf.prev.kept}
+              max={maxFlow}
+              color={cf.kept >= 0 ? "bg-accent" : "hatch bg-neg/30"}
+              noDelta
+            />
+            {cf.income > 0 && (
+              <p className="text-[11px] text-subtle">
+                You kept <span className="num font-medium text-muted">{pct(cf.saved / cf.income, { decimals: 0 })}</span> of your income
+                {cf.invested > 0 ? (
+                  <>
+                    {" "}
+                    — <Money cents={cf.invested} /> invested, <Money cents={cf.kept} /> as cash
+                  </>
+                ) : null}
+                . Investing counts as saving, not spending.
+              </p>
+            )}
           </div>
           {d.topCategories.length > 0 && (
             <div className="border-t border-border px-5 pt-3 pb-4">
@@ -217,12 +245,14 @@ function Kpi({
   );
 }
 
-function FlowBar({ label, cents, prev, max, color, invert, noDelta }: { label: string; cents: number; prev: number; max: number; color: string; invert?: boolean; noDelta?: boolean }) {
+function FlowBar({ label, hint, cents, prev, max, color, invert, noDelta }: { label: string; hint?: string; cents: number; prev: number; max: number; color: string; invert?: boolean; noDelta?: boolean }) {
   const w = Math.min(100, (Math.abs(cents) / max) * 100);
   return (
     <div>
       <div className="mb-1.5 flex items-baseline justify-between gap-2 text-sm">
-        <span className="text-muted">{label}</span>
+        <span className="text-muted" title={hint}>
+          {label}
+        </span>
         <span className="flex items-center gap-2">
           {!noDelta && <DeltaBadge value={Math.abs(cents)} prev={Math.abs(prev)} invert={invert} />}
           <Money cents={cents} sign={label !== "Spent"} className="font-semibold" />

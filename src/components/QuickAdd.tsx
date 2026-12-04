@@ -7,7 +7,8 @@ import { useAccounts, useAction, useCategories } from "@/lib/queries";
 import { useUI } from "@/lib/store";
 import { addDays, localToday, money, parseMoneyInput, price as fmtPrice } from "@/lib/format";
 import { Button, Field, Input, Modal, Segmented, Select, cx } from "./ui";
-import { CategoryIcon } from "./icons";
+import { CategoryPicker, categoryLabel } from "./CategoryPicker";
+import { CashbackHint } from "./CashbackHint";
 
 type Tab = "expense" | "income" | "transfer" | "trade";
 
@@ -89,9 +90,6 @@ function defaultAccount(accounts: Account[] | undefined, kind: "expense" | "inco
 function TxForm({ kind, onDone }: { kind: "expense" | "income"; onDone: () => void }) {
   const accounts = useAccounts().data;
   const allCategories = useCategories().data;
-  // Most-used first so the usual pick is always one tap away.
-  const categories = useMemo(() => (allCategories ?? []).filter((c) => c.kind === kind).sort((a, b) => (b.uses ?? 0) - (a.uses ?? 0)), [allCategories, kind]);
-  const [showAllCats, setShowAllCats] = useState(false);
   const [amount, setAmount] = useState("");
   const [merchant, setMerchant] = useState("");
   const [categoryId, setCategoryId] = useState<number | null>(null);
@@ -179,12 +177,12 @@ function TxForm({ kind, onDone }: { kind: "expense" | "income"; onDone: () => vo
         {showSuggest && !!suggestions?.length && merchant && !(suggestions.length === 1 && suggestions[0].merchant === merchant) && (
           <ul className="absolute inset-x-0 top-full z-20 mt-1 max-h-52 overflow-auto rounded-xl border border-border bg-surface p-1 shadow-xl">
             {suggestions.map((s) => {
-              const cat = categories.find((c) => c.id === s.category_id);
+              const cat = categoryLabel(allCategories ?? [], s.category_id);
               return (
                 <li key={s.merchant}>
                   <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => pickSuggestion(s)} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-surface-2">
                     <span className="flex-1 truncate">{s.merchant}</span>
-                    {cat && <span className="text-xs text-subtle">{cat.name}</span>}
+                    {cat && <span className="text-xs text-subtle">{cat}</span>}
                     <span className="num text-xs text-muted" data-private>
                       {money(Math.abs(s.last_amount))}
                     </span>
@@ -198,30 +196,16 @@ function TxForm({ kind, onDone }: { kind: "expense" | "income"; onDone: () => vo
 
       <div className="mb-4">
         <span className="mb-1.5 block text-xs font-medium text-muted">Category</span>
-        <div className="flex flex-wrap gap-1.5">
-          {(showAllCats ? categories : categories.slice(0, 8).concat(categories.slice(8).filter((c) => c.id === categoryId))).map((c) => (
-            <button
-              type="button"
-              key={c.id}
-              onClick={() => {
-                setCategoryId(c.id === categoryId ? null : c.id);
-                setTouchedCategory(true);
-              }}
-              className={cx(
-                "inline-flex h-8 items-center gap-1.5 rounded-full border pr-3 pl-1 text-xs font-medium transition-colors",
-                categoryId === c.id ? "border-accent/60 bg-accent/15 text-fg" : "border-border bg-surface-2 text-muted hover:text-fg",
-              )}
-            >
-              <CategoryIcon icon={c.icon} className="size-6 rounded-full [&_svg]:size-3.5" tone={categoryId === c.id ? "pos" : "neutral"} />
-              {c.name}
-            </button>
-          ))}
-          {!showAllCats && categories.length > 8 && (
-            <button type="button" onClick={() => setShowAllCats(true)} className="h-8 rounded-full border border-dashed border-border-strong px-3 text-xs text-muted hover:text-fg">
-              +{categories.length - 8} more
-            </button>
-          )}
-        </div>
+        <CategoryPicker
+          categories={allCategories ?? []}
+          kind={kind}
+          value={categoryId}
+          onChange={(id) => {
+            setCategoryId(id);
+            setTouchedCategory(true);
+          }}
+        />
+        {kind === "expense" && <CashbackHint accountId={accountId} categoryId={categoryId} categories={allCategories ?? []} />}
       </div>
 
       <div className="mb-4 grid gap-3 sm:grid-cols-2">

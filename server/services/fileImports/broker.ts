@@ -5,7 +5,25 @@ import { fxRates } from "../ledger.js";
 import { lookupSecurity } from "../prices.js";
 import { scheduleRebuild } from "../history.js";
 import { takeSnapshot } from "../snapshots.js";
-import { col, createBatch, detectDayOrder, finishBatch, lc, num, occurrenceKeys, parseDateTime, str, type Cell, type DayOrder, type Table } from "./common.js";
+import {
+  col,
+  createBatch,
+  detectDayOrder,
+  edited,
+  finishBatch,
+  isSkipped,
+  lc,
+  num,
+  occurrenceKeys,
+  parseDateTime,
+  recordSkips,
+  skippedIds,
+  str,
+  type Cell,
+  type DayOrder,
+  type Overrides,
+  type Table,
+} from "./common.js";
 
 export type BrokerFormat = "ibkr-activity" | "ibkr-flex" | "moomoo" | "generic";
 
@@ -330,39 +348,44 @@ function suggestAccount(format: BrokerFormat) {
   return hit?.id ?? accts.find((a) => a.type === "brokerage")?.id ?? null;
 }
 
+/** Label a cash row lands with in the ledger. */
+const cashLabel = (r: CashRec) => r.description || (r.cashKind === "deposit" ? (r.amount > 0 ? "Deposit" : "Withdrawal") : r.cashKind === "fee" ? "Broker fee" : "Interest");
+
+/** "fees" = matches a trade you typed by hand; importing fills in its fees. */
+export type BrokerRowStatus = "new" | "fees" | "duplicate" | "skipped";
+
 export function previewBroker(rows: Table, filename: string, accountId?: number | null) {
   const parsed = parseBroker(rows);
   const acct = accountId ?? suggestAccount(parsed.format);
   const known = new Set((db.prepare("SELECT symbol FROM securities").all() as { symbol: string }[]).map((s) => s.symbol));
+  const removed = skippedIds();
   const symbols = new Map<string, { raw: string; suggested: string; name: string; currency: string; count: number; known: boolean }>();
   const counts = { buys: 0, sells: 0, dividends: 0, deposits: 0, fees: 0, interest: 0 };
   const feeTotals = new Map<string, number>();
   let duplicates = 0,
-    feesUpdatable = 0;
-  const fresh: BrokerRec[] = [];
+    feesUpdatable = 0,
+    previouslyRemoved = 0;
+  const list: (BrokerRec & { id: string; status: BrokerRowStatus; merchant: string; note: string })[] = [];
   for (const { rec, extId } of keyed(parsed.records)) {
+    let status: BrokerRowStatus = "new";
     if (rec.kind !== "cash") {
       const sug = suggestYahoo(rec.symbol, rec.market, rec.currency);
       const s = symbols.get(rec.symbol) ?? { raw: rec.symbol, suggested: sug, name: rec.name, currency: rec.currency, count: 0, known: known.has(sug) };
       s.count++;
       s.name ||= rec.name;
       symbols.set(rec.symbol, s);
-      if (tradeExists(extId)) {
-        duplicates++;
-        continue;
+      if (tradeExists(extId)) status = "duplicate";
+      else {
+        const m = acct ? manualMatch(acct, sug, rec) : undefined;
+        if (m) status = rec.kind === "trade" && !m.fees && rec.fees > 0 ? "fees" : "duplicate";
       }
-      const m = acct ? manualMatch(acct, sug, rec) : undefined;
-      if (m) {
-        if (rec.kind === "trade" && !m.fees && rec.fees > 0) feesUpdatable++;
-        else duplicates++;
-        continue;
-      }
-    } else if (txExists(extId)) {
-      duplicates++;
-      continue;
-    }
-    fresh.push(rec);
-    if (rec.kind === "trade") {
+    } else if (txExists(extId)) status = "duplicate";
+    if (status !== "duplicate" && removed.has(extId)) status = "skipped";
+    list.push({ ...rec, id: extId, status, merchant: rec.kind === "cash" ? cashLabel(rec) : "", note: "" });
+    if (status === "duplicate") duplicates++;
+    else if (status === "skipped") previouslyRemoved++;
+    else if (status === "fees") feesUpdatable++;
+    else if (rec.kind === "trade") {
       counts[rec.side === "buy" ? "buys" : "sells"]++;
       if (rec.fees) feeTotals.set(rec.currency || "?", (feeTotals.get(rec.currency || "?") ?? 0) + rec.fees);
     } else if (rec.kind === "dividend") counts.dividends++;
@@ -376,12 +399,14 @@ export function previewBroker(rows: Table, filename: string, accountId?: number 
     total: parsed.records.length,
     counts,
     duplicates,
+    previouslyRemoved,
     feesUpdatable,
     feeTotals: [...feeTotals.entries()].map(([currency, amount]) => ({ currency, amount: Math.round(amount * 100) / 100 })),
     skipped: parsed.skipped,
     dateRange: dates.length ? { from: dates[0], to: dates[dates.length - 1] } : null,
     symbols: [...symbols.values()].sort((a, b) => b.count - a.count),
-    sample: [...fresh].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 25),
+    /** Every row, newest first; `id` is stable across re-imports — use it for overrides. */
+    rows: list.map((r, i) => ({ r, i })).sort((a, b) => b.r.date.localeCompare(a.r.date) || b.i - a.i).map(({ r }) => r),
   };
 }
 
@@ -391,6 +416,8 @@ export interface BrokerCommit {
   symbolMap: Record<string, string>;
   /** Optional bank account the deposits came from (two-legged transfers instead of one-sided). */
   depositAccountId?: number | null;
+  /** Keyed by preview row id: remove rows, or edit a cash row's label (`merchant`) / any row's note. */
+  overrides?: Overrides;
 }
 
 async function ensureSecurities(needed: Map<string, { name: string; currency: string; price: number }>, fallbackCurrency: string) {
@@ -419,7 +446,12 @@ export async function commitBroker(rows: Table, filename: string, opts: BrokerCo
   const acct = db.prepare("SELECT id, name, currency FROM accounts WHERE id = ?").get(opts.accountId) as { id: number; name: string; currency: string } | undefined;
   if (!acct) throw new HttpError(400, "Choose which brokerage account this file is for");
   const bank = opts.depositAccountId ? (db.prepare("SELECT id, currency FROM accounts WHERE id = ?").get(opts.depositAccountId) as { id: number; currency: string } | undefined) : undefined;
-  const items = keyed(parsed.records);
+  const overrides = opts.overrides ?? {};
+  const remembered = skippedIds();
+  const all = keyed(parsed.records);
+  const exists = ({ rec, extId }: (typeof all)[number]) => (rec.kind === "cash" ? txExists(extId) : tradeExists(extId));
+  const notHere = all.filter((x) => !exists(x));
+  const items = all.filter((x) => exists(x) || !isSkipped(x.extId, overrides, remembered));
   const sym = (r: TradeRec | DividendRec) => (opts.symbolMap[r.symbol] || suggestYahoo(r.symbol, r.market, r.currency)).trim().toUpperCase();
 
   // Securities must exist before trades reference them (network lookups happen outside the DB transaction).
@@ -429,13 +461,19 @@ export async function commitBroker(rows: Table, filename: string, opts: BrokerCo
 
   const fx = fxRates();
   const convert = (major: number, from: string, to: string) => Math.round((major * 100 * (fx[from] ?? 1)) / (fx[to] ?? 1));
-  const result = { batchId: "", trades: 0, dividends: 0, cash: 0, duplicates: 0, feesUpdated: 0 };
+  const result = { batchId: "", trades: 0, dividends: 0, cash: 0, duplicates: 0, feesUpdated: 0, removed: all.length - items.length };
   const feeUpdates: { id: number; prevFees: number }[] = [];
   let earliest: string | null = null;
 
   db.transaction(() => {
     const batch = createBatch(`broker:${parsed.format}`, filename);
     result.batchId = batch;
+    const skips = recordSkips(
+      "broker",
+      notHere.map((x) => x.extId),
+      overrides,
+      remembered,
+    );
     const insTrade = db.prepare("INSERT INTO trades(date, account_id, symbol, type, quantity, price, fees, note, import_batch, external_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     const insTx = db.prepare(
       "INSERT INTO transactions(date, account_id, amount, category_id, merchant, note, kind, source, transfer_id, import_batch, external_id) VALUES (?, ?, ?, ?, ?, ?, ?, 'statement', ?, ?, ?)",
@@ -449,13 +487,14 @@ export async function commitBroker(rows: Table, filename: string, opts: BrokerCo
           continue;
         }
         const cents = convert(rec.amount, rec.currency || acct.currency, acct.currency);
-        const label = rec.description || (rec.cashKind === "deposit" ? (rec.amount > 0 ? "Deposit" : "Withdrawal") : rec.cashKind === "fee" ? "Broker fee" : "Interest");
+        const label = edited(overrides[extId]?.merchant, cashLabel(rec), 120) || cashLabel(rec);
+        const note = edited(overrides[extId]?.note, "", 500);
         if (rec.cashKind === "deposit") {
           const tid = crypto.randomUUID();
-          insTx.run(rec.date, acct.id, cents, null, label.slice(0, 120), "", "transfer", tid, batch, extId);
-          if (bank) insTx.run(rec.date, bank.id, -convert(rec.amount, rec.currency || acct.currency, bank.currency), null, `${rec.amount > 0 ? "Deposit to" : "Withdrawal from"} ${acct.name}`, "", "transfer", tid, batch, extId);
-        } else if (rec.cashKind === "interest") insTx.run(rec.date, acct.id, cents, interestCat, label.slice(0, 120), "", "income", null, batch, extId);
-        else insTx.run(rec.date, acct.id, cents, null, label.slice(0, 120), "", "adjustment", null, batch, extId);
+          insTx.run(rec.date, acct.id, cents, null, label, note, "transfer", tid, batch, extId);
+          if (bank) insTx.run(rec.date, bank.id, -convert(rec.amount, rec.currency || acct.currency, bank.currency), null, `${rec.amount > 0 ? "Deposit to" : "Withdrawal from"} ${acct.name}`, note, "transfer", tid, batch, extId);
+        } else if (rec.cashKind === "interest") insTx.run(rec.date, acct.id, cents, interestCat, label, note, "income", null, batch, extId);
+        else insTx.run(rec.date, acct.id, cents, null, label, note, "adjustment", null, batch, extId);
         result.cash++;
       } else {
         if (tradeExists(extId)) {
@@ -463,6 +502,7 @@ export async function commitBroker(rows: Table, filename: string, opts: BrokerCo
           continue;
         }
         const symbol = sym(rec);
+        const note = edited(overrides[extId]?.note, "", 500);
         const m = manualMatch(acct.id, symbol, rec);
         if (m) {
           if (rec.kind === "trade" && !m.fees && rec.fees > 0) {
@@ -474,16 +514,16 @@ export async function commitBroker(rows: Table, filename: string, opts: BrokerCo
           continue;
         }
         if (rec.kind === "trade") {
-          insTrade.run(rec.date, acct.id, symbol, rec.side, rec.quantity, rec.price, rec.fees, "", batch, extId);
+          insTrade.run(rec.date, acct.id, symbol, rec.side, rec.quantity, rec.price, rec.fees, note, batch, extId);
           result.trades++;
         } else {
-          insTrade.run(rec.date, acct.id, symbol, "dividend", 0, rec.amount, rec.tax, "", batch, extId);
+          insTrade.run(rec.date, acct.id, symbol, "dividend", 0, rec.amount, rec.tax, note, batch, extId);
           result.dividends++;
         }
       }
       if (!earliest || rec.date < earliest) earliest = rec.date;
     }
-    finishBatch(batch, { format: parsed.format, ...result, batchId: undefined, feeUpdates, from: earliest, accountId: acct.id });
+    finishBatch(batch, { format: parsed.format, ...result, batchId: undefined, feeUpdates, skipsAdded: skips.added, skipsRestored: skips.restored, from: earliest, accountId: acct.id });
   })();
 
   if (earliest) scheduleRebuild(earliest);
