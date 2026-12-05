@@ -25,17 +25,21 @@ export function FixedIncomeCard() {
   const list = q.data ?? [];
   const active = list.filter((p) => p.status === "active").sort((a, b) => a.maturity_date.localeCompare(b.maturity_date));
   const matured = list.filter((p) => p.status === "matured").sort((a, b) => b.maturity_date.localeCompare(a.maturity_date));
-  const placed = active.reduce((s, p) => s + p.principal, 0);
-  const accrued = active.reduce((s, p) => s + p.accrued, 0);
-  const earned = matured.reduce((s, p) => s + p.interest, 0);
-  const avgYield = placed ? active.reduce((s, p) => s + p.yield * p.principal, 0) / placed : null;
+  const trackedActive = active.filter((p) => !p.tracking_only);
+  const trackedMatured = matured.filter((p) => !p.tracking_only);
+  const placed = trackedActive.reduce((s, p) => s + p.principal, 0);
+  const accrued = trackedActive.reduce((s, p) => s + p.accrued, 0);
+  const earned = trackedMatured.reduce((s, p) => s + p.interest, 0);
+  const activePrincipal = active.reduce((s, p) => s + p.principal, 0);
+  const avgYield = activePrincipal ? active.reduce((s, p) => s + p.yield * p.principal, 0) / activePrincipal : null;
+  const trackingCount = active.filter((p) => p.tracking_only).length;
   const remove = useAction((id: number) => del(`/placements/${id}`), { success: "Removed — its bookings were undone" });
 
   return (
     <Card className="overflow-hidden">
       <CardHeader
         title="T-bills & deposits"
-        subtitle={active.length ? `${active.length} active · next matures ${shortDate(active[0].maturity_date)} (${active[0].daysLeft}d)` : "Treasury bills, fixed deposits and SSBs"}
+        subtitle={active.length ? `${active.length} active${trackingCount ? ` (${trackingCount} tracking only)` : ""} · next matures ${shortDate(active[0].maturity_date)} (${active[0].daysLeft}d)` : "Treasury bills, fixed deposits and SSBs"}
         action={
           <Button size="sm" variant="primary" onClick={() => setEditing("new")}>
             <Plus className="size-3.5" /> Add
@@ -106,6 +110,7 @@ function PlacementRow({ p, onEdit, onRedeem, onDelete }: { p: Placement; onEdit:
       <div className="min-w-0 flex-1 basis-56">
         <div className="flex items-center gap-2">
           <Badge tone={p.kind === "tbill" ? "accent" : "neutral"}>{KIND[p.kind]}</Badge>
+          {!!p.tracking_only && <Badge tone="neutral">Tracking only</Badge>}
           <span className="truncate text-sm font-medium">{p.label || p.account_name}</span>
         </div>
         <div className="mt-1.5 flex items-center gap-2 text-[11px] text-subtle">
@@ -188,8 +193,8 @@ function PlacementForm({ p, onDone }: { p?: Placement; onDone: () => void }) {
   const [paid, setPaid] = useState(p ? (p.principal / 100).toFixed(2) : "");
   const [back, setBack] = useState(p ? (p.maturity_value / 100).toFixed(2) : "");
   const [rate, setRate] = useState(p?.rate != null ? (p.rate * 100).toFixed(2) : "");
-  // Where new money for it comes from: one of your accounts, or "" = not tracked (CPF/SRS, someone else's money…).
-  const [fromId, setFromId] = useState<number | "">(p?.from_account_id ?? "");
+  // "untracked" = track maturity & yield only; "external" = outside FinManager (counts in net worth); else a bank account id.
+  const [fromVal, setFromVal] = useState<string>(p ? (p.tracking_only ? "untracked" : p.from_account_id ? String(p.from_account_id) : "external") : "untracked");
   const sources = accounts.filter((a) => !a.archived && ["checking", "savings", "cash"].includes(a.type));
   // Accounts may still be loading when the form opens — fill sensible defaults once they arrive.
   const [defaulted, setDefaulted] = useState(!!p);
@@ -224,10 +229,24 @@ function PlacementForm({ p, onDone }: { p?: Placement; onDone: () => void }) {
     async () => {
       let acct = accountId;
       if (acct === "new") acct = (await post<{ id: number }>("/accounts", { name: newName, institution: kind === "tbill" ? "CDP" : "", type: "fixed_income", currency: cur, color: "#14b8a6" })).id;
-      const body = { accountId: acct, kind, label, startDate: start, maturityDate: maturity, principal: paidC, maturityValue: backC, rate: rate ? Number(rate) / 100 : null, fromAccountId: fromId || null, payoutAccountId: p?.payout_account_id ?? null };
+      const trackingOnly = fromVal === "untracked";
+      const fromAccountId = fromVal !== "untracked" && fromVal !== "external" ? Number(fromVal) : null;
+      const body = {
+        accountId: acct,
+        kind,
+        label,
+        startDate: start,
+        maturityDate: maturity,
+        principal: paidC,
+        maturityValue: backC,
+        rate: rate ? Number(rate) / 100 : null,
+        fromAccountId,
+        payoutAccountId: trackingOnly ? null : (p?.payout_account_id ?? null),
+        trackingOnly,
+      };
       return p ? put(`/placements/${p.id}`, body) : post("/placements", body);
     },
-    { success: p ? "Updated" : "Added — purchase booked" },
+    { success: p ? "Updated" : fromVal === "untracked" ? "Added (tracking only)" : "Added — purchase booked" },
   );
 
   const first = kind === "tbill" ? "back" : "paid";
@@ -348,13 +367,16 @@ function PlacementForm({ p, onDone }: { p?: Placement; onDone: () => void }) {
       <Field
         label="New money comes from"
         hint={
-          fromId
-            ? "Recorded as a transfer from that account (so it isn't counted as spending)."
-            : "Not from a tracked account — e.g. CPF/SRS or a T-bill you just want to keep track of. Your bank balances aren't touched."
+          fromVal === "untracked"
+            ? "Only keeps track of maturity date and interest rate — excluded from your net worth, investments and cash flow."
+            : fromVal === "external"
+              ? "Counts in your net worth & portfolio (or rolls over matured cash), without touching your tracked bank accounts."
+              : "Recorded as a transfer from that account (so it isn't counted as spending)."
         }
       >
-        <Select value={fromId} onChange={(e) => setFromId(e.target.value ? Number(e.target.value) : "")}>
-          <option value="">Not tracked here / keep separate</option>
+        <Select value={fromVal} onChange={(e) => setFromVal(e.target.value)}>
+          <option value="untracked">Track only — exclude from net worth & investments</option>
+          <option value="external">Outside FinManager / rollover (include in net worth)</option>
           {sources.map((a) => (
             <option key={a.id} value={a.id}>
               {a.institution ? `${a.institution} · ` : ""}
@@ -363,10 +385,12 @@ function PlacementForm({ p, onDone }: { p?: Placement; onDone: () => void }) {
           ))}
         </Select>
       </Field>
-      <p className="text-xs text-subtle">
-        Cash already in {accountId === "new" ? newName : (holder?.name ?? "the account")} is used first (a matured T-bill you're rolling over, or money you moved in earlier); only the rest is new
-        money. At maturity the payout stays there, ready for the next one.
-      </p>
+      {fromVal !== "untracked" && (
+        <p className="text-xs text-subtle">
+          Cash already in {accountId === "new" ? newName : (holder?.name ?? "the account")} is used first (a matured T-bill you're rolling over, or money you moved in earlier); only the rest is new
+          money. At maturity the payout stays there, ready for the next one.
+        </p>
+      )}
       <div className="flex justify-end border-t border-border pt-4">
         <Button type="submit" variant="primary" loading={save.isPending} disabled={!paidC || !backC || (interest ?? -1) < 0 || maturity <= start || (accountId === "new" && !newName.trim())}>
           {p ? "Save" : "Add"}

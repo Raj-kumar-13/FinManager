@@ -228,6 +228,9 @@ const migrations: string[] = [
   ALTER TABLE categories ADD COLUMN investing INTEGER NOT NULL DEFAULT 0;
   UPDATE categories SET investing = 1 WHERE kind = 'expense' AND (lower(name) LIKE '%invest%' OR lower(name) LIKE '%stock%' OR lower(name) LIKE '%shares%');
   `,
+  /* 4 — tracking-only T-bills / deposits */ `
+  ALTER TABLE placements ADD COLUMN tracking_only INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 export function migrate() {

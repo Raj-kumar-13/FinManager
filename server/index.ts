@@ -137,8 +137,8 @@ every(60, "snapshot", () => {
   if (bookCpf()) console.log("[cpf] booked contributions");
   takeSnapshot();
 });
-// v2 changed portfolio history to "value vs deposits" — rebuild older real-data histories once.
-if (getSetting("historyVersion", 1) < 2 && !getSetting("demo", false) && db.prepare("SELECT 1 FROM trades LIMIT 1").get()) {
+// v2 changed portfolio history to "value vs deposits"; v3 separates T-bills from brokerage history & excludes tracking-only placements.
+if (getSetting("historyVersion", 1) < 3 && !getSetting("demo", false) && db.prepare("SELECT 1 FROM trades LIMIT 1").get()) {
   setTimeout(() => rebuildHistoryFromMarket().catch((e) => console.warn("[history]", (e as Error).message)), 10_000);
 }
 every(config.priceRefreshMinutes, "prices", async () => {

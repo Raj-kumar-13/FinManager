@@ -142,32 +142,40 @@ export function ValueVsCost({ data, height = 240 }: { data: { date: string; valu
   );
 }
 
-// ── Stacked asset areas + net worth line ──────────────────────────────────
+// ── Net worth by asset type (proportional lines + net worth area) ──────────
 const STACK = [
   { key: "cash", label: "Cash", slot: "var(--s3)" },
   { key: "investments", label: "Investments", slot: "var(--s1)" },
+  { key: "fixedIncome", label: "T-bills & deposits", slot: "var(--s4)" },
   { key: "retirement", label: "Retirement", slot: "var(--s7)" },
   { key: "other", label: "Other", slot: "var(--s8)" },
 ] as const;
 export function NetWorthStack({ data, height = 280 }: { data: Record<string, number | string>[]; height?: number }) {
-  const present = STACK.filter((s) => data.some((d) => Number(d[s.key]) !== 0));
+  const present = STACK.filter((s) => data.some((d) => Number(d[s.key] ?? 0) !== 0));
+  const gid = useId().replace(/:/g, "");
   if (data.length < 2) return <div style={{ height }} className="grid place-items-center text-sm text-subtle">Snapshots are taken automatically every day — history appears here.</div>;
   return (
     <div>
       <div className="mb-2 flex flex-wrap gap-x-4 gap-y-1 px-1 text-xs text-muted">
+        <span className="flex items-center gap-1.5">
+          <span className="w-3 border-t-2" style={{ borderColor: "var(--fg)" }} />
+          Net worth
+        </span>
         {present.map((s) => (
           <span key={s.key} className="flex items-center gap-1.5">
             <span className="size-2 rounded-sm" style={{ background: s.slot }} />
             {s.label}
           </span>
         ))}
-        <span className="flex items-center gap-1.5">
-          <span className="w-3 border-t-2" style={{ borderColor: "var(--fg)" }} />
-          Net worth (after liabilities)
-        </span>
       </div>
       <ResponsiveContainer width="100%" height={height}>
         <ComposedChart data={data} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
+          <defs>
+            <linearGradient id={gid} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="var(--fg)" stopOpacity={0.1} />
+              <stop offset="100%" stopColor="var(--fg)" stopOpacity={0.01} />
+            </linearGradient>
+          </defs>
           <CartesianGrid vertical={false} stroke="var(--grid)" />
           <XAxis dataKey="date" tickFormatter={shortDate} tick={axisTick} tickLine={false} axisLine={false} minTickGap={56} />
           <YAxis tickFormatter={compact} tick={axisTick} tickLine={false} axisLine={false} width={56} />
@@ -180,21 +188,57 @@ export function NetWorthStack({ data, height = 280 }: { data: Record<string, num
                 <TooltipBox
                   title={shortDate(String(d.date))}
                   rows={[
-                    ...present.map((s) => ({ label: s.label, value: money(Number(d[s.key])), color: s.slot })),
-                    ...(Number(d.liabilities) ? [{ label: "Liabilities", value: money(Number(d.liabilities)) }] : []),
                     { label: "Net worth", value: money(Number(d.net)), color: "var(--fg)" },
+                    ...present.map((s) => ({ label: s.label, value: money(Number(d[s.key] ?? 0)), color: s.slot })),
+                    ...(Number(d.liabilities) ? [{ label: "Liabilities", value: money(Number(d.liabilities)) }] : []),
                   ]}
                 />
               );
             }}
           />
+          <Area type="monotone" dataKey="net" stroke="var(--fg)" strokeWidth={2} fill={`url(#${gid})`} dot={false} isAnimationActive={false} />
           {present.map((s) => (
-            <Area key={s.key} type="monotone" dataKey={s.key} stackId="a" stroke={s.slot} strokeWidth={1.5} fill={s.slot} fillOpacity={0.14} isAnimationActive={false} />
+            <Line key={s.key} type="monotone" dataKey={s.key} stroke={s.slot} strokeWidth={1.75} dot={false} isAnimationActive={false} />
           ))}
-          <Line type="monotone" dataKey="net" stroke="var(--fg)" strokeWidth={2} dot={false} isAnimationActive={false} />
         </ComposedChart>
       </ResponsiveContainer>
     </div>
+  );
+}
+
+// ── Monthly cash / account balance line chart ─────────────────────────────
+export function BalanceLine({ data, height = 220, label = "Bank & cash balance" }: { data: { key: string; label: string; balance: number }[]; height?: number; label?: string }) {
+  const gid = useId().replace(/:/g, "");
+  const [min, max] = useMemo(() => {
+    if (!data.length) return [0, 100];
+    const vals = data.map((d) => d.balance);
+    const lo = Math.min(...vals),
+      hi = Math.max(...vals);
+    const pad = (hi - lo) * 0.15 || Math.abs(hi) * 0.05 || 100;
+    return [Math.floor(lo - pad), Math.ceil(hi + pad)];
+  }, [data]);
+  if (data.length < 2) return <div style={{ height }} className="grid place-items-center text-sm text-subtle">Balance history builds as months pass.</div>;
+  return (
+    <ResponsiveContainer width="100%" height={height}>
+      <AreaChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+        <defs>
+          <linearGradient id={gid} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="var(--s3)" stopOpacity={0.22} />
+            <stop offset="100%" stopColor="var(--s3)" stopOpacity={0.02} />
+          </linearGradient>
+        </defs>
+        <CartesianGrid vertical={false} stroke="var(--grid)" />
+        <XAxis dataKey="label" tick={axisTick} tickLine={false} axisLine={false} />
+        <YAxis domain={[min, max]} tickFormatter={compact} tick={axisTick} tickLine={false} axisLine={false} width={56} />
+        <Tooltip
+          cursor={{ stroke: "var(--axis)", strokeWidth: 1 }}
+          content={(p: TipProps) =>
+            p.active && p.payload?.length ? <TooltipBox title={String(p.label)} rows={[{ label, value: money(Number(p.payload[0].payload?.balance)), color: "var(--s3)" }]} /> : null
+          }
+        />
+        <Area type="monotone" dataKey="balance" stroke="var(--s3)" strokeWidth={2} fill={`url(#${gid})`} dot={{ r: 3, fill: "var(--s3)", strokeWidth: 0 }} activeDot={{ r: 4, strokeWidth: 2, stroke: "var(--surface)" }} isAnimationActive={false} />
+      </AreaChart>
+    </ResponsiveContainer>
   );
 }
 

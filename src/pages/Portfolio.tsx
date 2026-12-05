@@ -577,11 +577,12 @@ const PARTS: { key: "unrealized" | "realized" | "dividends" | "interest" | "othe
 ];
 
 function ProfitBreakdown({ b }: { b: Pick<Breakdown, "unrealized" | "realized" | "dividends" | "interest" | "other" | "profit" | "profitPct" | "deposits" | "value"> }) {
-  const max = Math.max(...PARTS.map((x) => Math.abs(b[x.key])), 1);
+  const parts = PARTS.filter((x) => x.key !== "interest" || b.interest !== 0);
+  const max = Math.max(...parts.map((x) => Math.abs(b[x.key])), 1);
   return (
     <div>
       <ul className="space-y-3">
-        {PARTS.map((x) => {
+        {parts.map((x) => {
           const v = b[x.key];
           return (
             <li key={x.key}>

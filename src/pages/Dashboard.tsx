@@ -92,7 +92,7 @@ export default function Dashboard() {
             <FlowBar label="Spent" cents={-cf.spent} prev={-cf.prev.spent} max={maxFlow} color="bg-neg" invert />
             <FlowBar
               label={cf.invested >= 0 ? "Invested" : "Taken out of investments"}
-              hint="Moved into brokers, T-bills & deposits"
+              hint="Moved into brokerage accounts & investing categories"
               cents={cf.invested}
               prev={cf.prev.invested}
               max={maxFlow}

@@ -62,9 +62,10 @@ export function byYear(months: AnalyticsMonth[]) {
   const map = new Map<string, AnalyticsMonth & { count: number }>();
   for (const m of months) {
     const y = m.month.slice(0, 4);
-    const agg: AnalyticsMonth & { count: number } = map.get(y) ?? { month: y, income: 0, spent: 0, spend: {}, earn: {}, spendSub: {}, earnSub: {}, count: 0 };
+    const agg: AnalyticsMonth & { count: number } = map.get(y) ?? { month: y, income: 0, spent: 0, invested: 0, spend: {}, earn: {}, spendSub: {}, earnSub: {}, count: 0 };
     agg.income += m.income;
     agg.spent += m.spent;
+    agg.invested = (agg.invested ?? 0) + (m.invested ?? 0);
     agg.count++;
     for (const [k, v] of Object.entries(m.spend)) agg.spend[k] = (agg.spend[k] ?? 0) + v;
     for (const [k, v] of Object.entries(m.earn)) agg.earn[k] = (agg.earn[k] ?? 0) + v;

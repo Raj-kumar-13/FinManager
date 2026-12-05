@@ -22,6 +22,7 @@ export function SpendingBreakdown({
   emptyText = "No spending in this period.",
   layout = "stacked",
   subTotals,
+  positiveIsGood = false,
 }: {
   totals: Record<string, number>;
   categories: AnalyticsCategory[];
@@ -34,6 +35,8 @@ export function SpendingBreakdown({
   layout?: "stacked" | "side";
   /** Leaf-category totals; when given, categories with subcategories can be expanded. */
   subTotals?: Record<string, number>;
+  /** True for income (higher = green, lower = red); false for spending (higher = red, lower = green). */
+  positiveIsGood?: boolean;
 }) {
   const { slices, all } = useMemo(() => toSlices(totals, categories), [totals, categories]);
   const total = all.reduce((s, x) => s + x.value, 0);
@@ -96,7 +99,7 @@ export function SpendingBreakdown({
                     </span>
                     <span className="flex shrink-0 items-baseline gap-2">
                       {diff != null && Math.abs(diff) >= 0.05 && (
-                        <span className={cx("num text-[11px] whitespace-nowrap", diff > 0 ? "text-neg-fg" : "text-pos-fg")} title={`${money(avg ?? 0)} ${averageLabel}`}>
+                        <span className={cx("num text-[11px] whitespace-nowrap", (positiveIsGood ? diff > 0 : diff < 0) ? "text-pos-fg" : "text-neg-fg")} title={`${money(avg ?? 0)} ${averageLabel}`}>
                           {diff > 0 ? "▲" : "▼"}
                           {pct(Math.abs(diff), { decimals: 0 })} vs {averageLabel}
                         </span>

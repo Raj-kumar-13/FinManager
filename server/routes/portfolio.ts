@@ -88,7 +88,7 @@ portfolio.get("/portfolio", (c) => {
   }
   // T-bills / deposits: money locked in active placements counts as "holdings", leftovers as cash.
   const placed = new Map(
-    (db.prepare("SELECT account_id, SUM(principal) p FROM placements WHERE status = 'active' GROUP BY account_id").all() as { account_id: number; p: number }[]).map((r) => [r.account_id, r.p]),
+    (db.prepare("SELECT account_id, SUM(principal) p FROM placements WHERE status = 'active' AND tracking_only = 0 GROUP BY account_id").all() as { account_id: number; p: number }[]).map((r) => [r.account_id, r.p]),
   );
   const apps = accountValues()
     .filter((a) => a.isInvestment)

@@ -117,6 +117,8 @@ export interface Placement {
   rate: number | null;
   from_account_id: number | null;
   payout_account_id: number | null;
+  tracking_only?: number;
+  trackingOnly?: boolean;
   from_name: string | null;
   payout_name: string | null;
   status: "active" | "matured";
@@ -316,6 +318,7 @@ export interface NetWorthPoint {
   date: string;
   cash: number;
   investments: number;
+  fixedIncome?: number;
   retirement: number;
   other: number;
   liabilities: number;

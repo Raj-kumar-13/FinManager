@@ -196,7 +196,7 @@ export function transferTotals() {
 }
 
 export const LIQUID_TYPES = new Set(["checking", "savings", "cash"]);
-export const INVESTMENT_TYPES = new Set(["brokerage", "fixed_income"]);
+export const INVESTMENT_TYPES = new Set(["brokerage"]);
 
 export function balanceSheet() {
   const accts = accountValues();
@@ -208,17 +208,16 @@ export function balanceSheet() {
     if (a.isLiability) liabilities += a.valueBase;
     else assets += a.valueBase;
     if (LIQUID_TYPES.has(a.type)) cash += a.valueBase;
-    invested += a.holdingsValue;
-    if (a.type === "retirement" || a.type === "fixed_income") invested += a.valueBase - a.holdingsValue;
+    if (a.type === "brokerage") invested += a.valueBase;
   }
   return { accounts: accts, assets, liabilities, netWorth: assets + liabilities, cash, invested };
 }
 
 // ── Cash flow ─────────────────────────────────────────────────────────────
-// "Cash flow" is everyday income and spending. Money moving into investments (broker / T-bill
-// accounts, or expenses logged under an *investing* category such as "Stocks") is not spending —
-// it's counted separately as "invested", which is part of what you saved.
-const INV_TYPES_SQL = "('brokerage','fixed_income')";
+// "Cash flow" is everyday income and spending. Money moving into brokerage investments (or expenses
+// logged under an *investing* category such as "Stocks") is not spending — it's counted separately
+// as "invested", which is part of what you saved. T-bills / FDs are capital-guaranteed and stay separate.
+const INV_TYPES_SQL = "('brokerage')";
 /** SQL (aliases t = transactions, a = accounts): the row belongs to an investment account. */
 export const ON_INVEST_ACCOUNT = `a.type IN ${INV_TYPES_SQL}`;
 /** SQL: the row's category (or its parent) is marked as investing. */

@@ -34,7 +34,7 @@ describe("cash flow keeps investing separate", () => {
   tx("2031-05-06", broker2, 200_00, "transfer", null, "cf-t2");
   // Money Manager-style "Stocks" expense: invested.
   tx("2031-05-07", bank, -400_00, "expense", stocks);
-  // A T-bill bought with money from outside FinManager (one-sided): invested.
+  // A T-bill bought with money from outside FinManager (one-sided): capital-guaranteed, not counted as investing.
   tx("2031-05-08", tbills, 600_00, "transfer");
   // Dividends / fees on the broker aren't everyday income or spending.
   tx("2031-05-09", broker, 30_00, "income");
@@ -47,10 +47,10 @@ describe("cash flow keeps investing separate", () => {
     expect(cf.saved).toBe(4000_00);
     expect(cf.savingsRate).toBeCloseTo(0.8);
   });
-  it("reports money moved into investments, and what was kept as cash", () => {
+  it("reports money moved into brokerage investments, and what was kept as cash", () => {
     const cf = cashflow(M.start, M.end);
-    expect(cf.invested).toBe(1000_00 + 400_00 + 600_00);
-    expect(cf.kept).toBe(4000_00 - 2000_00);
+    expect(cf.invested).toBe(1000_00 + 400_00);
+    expect(cf.kept).toBe(4000_00 - 1400_00);
   });
   it("rolls subcategories up into their parent", () => {
     const spend = spendByCategory(M.start, M.end);

@@ -41,7 +41,7 @@ export function useAction<TArgs, TResult = unknown>(fn: (args: TArgs) => Promise
 export const useAnalytics = (accountId?: number) =>
   useQuery({
     queryKey: ["analytics", accountId ?? "all"],
-    queryFn: () => api<{ months: AnalyticsMonth[]; categories: AnalyticsCategory[] }>(`/analytics/monthly${accountId ? `?accountId=${accountId}` : ""}`),
+    queryFn: () => api<{ months: AnalyticsMonth[]; categories: AnalyticsCategory[]; balances?: { month: string; balance: number }[] }>(`/analytics/monthly${accountId ? `?accountId=${accountId}` : ""}`),
     placeholderData: keepPreviousData,
   });
 export const useCards = () => useQuery({ queryKey: ["cards"], queryFn: () => api<CardSummary[]>("/cards") });

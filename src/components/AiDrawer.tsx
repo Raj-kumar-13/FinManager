@@ -4,6 +4,7 @@ import { ArrowUp, Bot, Lock, Sparkles, Square, Trash2, X } from "lucide-react";
 import { useUI } from "@/lib/store";
 import { useMeta } from "@/lib/queries";
 import { Button, cx } from "./ui";
+import { Markdown } from "./Markdown";
 
 interface Msg {
   role: "user" | "assistant";
@@ -125,11 +126,23 @@ export function AiDrawer() {
                   <div
                     data-private={m.role === "assistant" ? true : undefined}
                     className={cx(
-                      "no-peek max-w-[88%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap",
-                      m.role === "user" ? "rounded-br-md bg-accent text-white" : "rounded-bl-md border border-border bg-surface-2",
+                      "no-peek max-w-[88%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed",
+                      m.role === "user" ? "whitespace-pre-wrap rounded-br-md bg-accent text-white" : "rounded-bl-md border border-border bg-surface-2",
                     )}
                   >
-                    {m.content || <span className="inline-flex gap-1 py-1">{[0, 1, 2].map((d) => <span key={d} className="size-1.5 animate-bounce rounded-full bg-muted" style={{ animationDelay: `${d * 120}ms` }} />)}</span>}
+                    {m.content ? (
+                      m.role === "assistant" ? (
+                        <Markdown text={m.content} />
+                      ) : (
+                        m.content
+                      )
+                    ) : (
+                      <span className="inline-flex gap-1 py-1">
+                        {[0, 1, 2].map((d) => (
+                          <span key={d} className="size-1.5 animate-bounce rounded-full bg-muted" style={{ animationDelay: `${d * 120}ms` }} />
+                        ))}
+                      </span>
+                    )}
                   </div>
                 </div>
               ))

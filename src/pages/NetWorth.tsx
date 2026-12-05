@@ -117,7 +117,7 @@ export default function NetWorth() {
               <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
                 {accts.map((a) => {
                   const card = isCards ? cards.find((c) => c.id === a.id) : undefined;
-                  const open = () => nav(`/cashflow?account=${a.id}`);
+                  const open = a.type === "fixed_income" ? () => nav("/portfolio") : () => nav(`/cashflow?account=${a.id}`);
                   return card ? (
                     <CreditCardTile key={a.id} c={card} onEdit={() => setEditing(a)} onOpen={open} action={<ReconcileButton a={a} />} />
                   ) : (
@@ -140,8 +140,9 @@ export default function NetWorth() {
                   <th className="px-4 py-2 text-left font-medium">Month</th>
                   <th className="px-3 py-2 font-medium">Cash</th>
                   <th className="px-3 py-2 font-medium">Investments</th>
+                  <th className="px-3 py-2 font-medium">T-bills &amp; FDs</th>
                   <th className="px-3 py-2 font-medium">Retirement</th>
-                  <th className="px-3 py-2 font-medium">Cards & loans</th>
+                  <th className="px-3 py-2 font-medium">Cards &amp; loans</th>
                   <th className="px-3 py-2 font-medium">Net worth</th>
                   <th className="px-4 py-2 font-medium">Change</th>
                 </tr>
@@ -158,6 +159,7 @@ export default function NetWorth() {
                       </td>
                       <td className="px-3 py-2"><Money cents={m.cash} decimals={0} tone="muted" /></td>
                       <td className="px-3 py-2"><Money cents={m.investments} decimals={0} tone="muted" /></td>
+                      <td className="px-3 py-2"><Money cents={m.fixedIncome ?? 0} decimals={0} tone="muted" /></td>
                       <td className="px-3 py-2"><Money cents={m.retirement} decimals={0} tone="muted" /></td>
                       <td className="px-3 py-2"><Money cents={m.liabilities} decimals={0} tone="muted" /></td>
                       <td className="px-3 py-2 font-semibold"><Money cents={m.net} decimals={0} /></td>
@@ -191,7 +193,7 @@ function AccountCard({ a, onEdit, onOpen }: { a: Account; onEdit: () => void; on
       className="group flex cursor-pointer flex-col p-4 transition-colors hover:border-border-strong focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
       role="link"
       tabIndex={0}
-      aria-label={`${a.name} — show transactions`}
+      aria-label={`${a.name} — open details`}
       onClick={onOpen}
       onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && e.target === e.currentTarget && (e.preventDefault(), onOpen())}
     >

@@ -74,7 +74,7 @@ describe("T-bills & deposits", () => {
     const vals = accountValues();
     expect(vals.find((a) => a.id === tb)!.valueBase).toBe(0);
     expect(vals.find((a) => a.id === bank)!.cashBalance).toBe(5_000_000 + 150_000);
-    expect(vals.find((a) => a.id === tb)!.isInvestment).toBe(true);
+    expect(vals.find((a) => a.id === tb)!.isInvestment).toBe(false);
     const interest = db.prepare("SELECT amount, kind FROM transactions WHERE external_id = ?").get(`placement:${id}:interest`) as { amount: number; kind: string };
     expect(interest).toEqual({ amount: 150_000, kind: "income" });
     deletePlacement(id);
@@ -108,6 +108,31 @@ describe("T-bills & deposits", () => {
     expect(deposits()).toBe(9_850_000 + (15_000_000 - 10_130_000));
     const v = accountValues().find((a) => a.id === tb)!;
     expect(v.valueBase - v.netDeposits).toBe(150_000 + 130_000 + 200_000); // profit = all interest
+  });
+
+  it("keeps tracking-only placements out of net worth, investments and transactions", () => {
+    const tb = acct("T-bills (tracking only)", "fixed_income");
+    const id = createPlacement({
+      accountId: tb,
+      kind: "tbill",
+      label: "BS26 tracking",
+      startDate: "2026-01-01",
+      maturityDate: "2099-01-01",
+      principal: 1_000_000,
+      maturityValue: 1_200_000,
+      trackingOnly: true,
+    });
+    expect(db.prepare("SELECT COUNT(*) n FROM transactions WHERE external_id LIKE ?").get(`placement:${id}:%`)).toEqual({ n: 0 });
+    const v = accountValues().find((a) => a.id === tb)!;
+    expect(v.valueBase).toBe(0);
+    expect(v.netDeposits).toBe(0);
+    expect(v.accrued).toBe(0);
+    const p = listPlacements().find((x) => x.id === id)!;
+    expect(p.trackingOnly).toBe(true);
+    expect(p.interest).toBe(200_000);
+    maturePlacement(id, { date: "2026-06-01", amount: 1_050_000 });
+    expect(db.prepare("SELECT COUNT(*) n FROM transactions WHERE external_id LIKE ?").get(`placement:${id}:%`)).toEqual({ n: 0 });
+    expect(accountValues().find((a) => a.id === tb)!.valueBase).toBe(0);
   });
 });
 

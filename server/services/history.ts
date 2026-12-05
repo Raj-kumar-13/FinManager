@@ -50,8 +50,8 @@ export function replayHistory(days: string[], priceAt: PriceAt, fxAt: FxAt) {
     .prepare("SELECT t.date, t.account_id, t.symbol, t.type, t.quantity, t.price, t.fees, s.currency FROM trades t JOIN securities s ON s.symbol = t.symbol WHERE t.date >= ? ORDER BY t.date, t.id")
     .all(days[0]) as { date: string; account_id: number; symbol: string; type: string; quantity: number; price: number; fees: number; currency: string }[];
   const secCur = new Map((db.prepare("SELECT symbol, currency FROM securities").all() as { symbol: string; currency: string }[]).map((s) => [s.symbol, s.currency]));
-  const investIds = new Set([...accounts.filter((a) => a.type === "brokerage" || a.type === "fixed_income").map((a) => a.id), ...trades.map((t) => t.account_id)]);
-  const placements = db.prepare("SELECT * FROM placements").all() as Placement[];
+  const investIds = new Set([...accounts.filter((a) => a.type === "brokerage").map((a) => a.id), ...trades.map((t) => t.account_id)]);
+  const placements = db.prepare("SELECT * FROM placements WHERE tracking_only = 0").all() as Placement[];
 
   const cash = new Map(accounts.map((a) => [a.id, a.opening_balance])); // native cents
   const deposits = new Map(accounts.map((a) => [a.id, a.opening_balance])); // native cents
@@ -219,7 +219,7 @@ async function doRebuild(): Promise<RebuildResult> {
     (cur, i) => (cur === config.baseCurrency ? 1 : (fxArr.get(cur)?.[i] ?? current[cur] ?? 1)),
   );
   setSetting("historyRebuiltAt", new Date().toISOString());
-  setSetting("historyVersion", 2);
+  setSetting("historyVersion", 3);
   return { days: days.length, symbols: secs.length, failed };
 }
 

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { cardSummaries } from "../services/cards.js";
 import { createPlacement, deletePlacement, listPlacements, maturePlacement, updatePlacement } from "../services/placements.js";
 import { scheduleRebuild } from "../services/history.js";
+import { takeSnapshot } from "../services/snapshots.js";
 import { bookCpf, cpfOverview, saveCpfSettings } from "../services/cpf.js";
 import { body, idParam, zCents, zDate } from "./util.js";
 
@@ -22,6 +23,7 @@ const placementSchema = z.object({
   rate: z.number().min(0).max(1).nullish(),
   fromAccountId: z.number().int().positive().nullish(),
   payoutAccountId: z.number().int().positive().nullish(),
+  trackingOnly: z.boolean().optional().default(false),
 });
 
 cardsDeposits.get("/placements", (c) => c.json(listPlacements()));
@@ -29,6 +31,7 @@ cardsDeposits.get("/placements", (c) => c.json(listPlacements()));
 cardsDeposits.post("/placements", async (c) => {
   const p = await body(c, placementSchema);
   const id = createPlacement(p);
+  takeSnapshot();
   scheduleRebuild(p.startDate);
   return c.json({ id }, 201);
 });
@@ -36,6 +39,7 @@ cardsDeposits.post("/placements", async (c) => {
 cardsDeposits.put("/placements/:id", async (c) => {
   const p = await body(c, placementSchema);
   updatePlacement(idParam(c), p);
+  takeSnapshot();
   scheduleRebuild(p.startDate);
   return c.json({ ok: true });
 });
@@ -43,12 +47,14 @@ cardsDeposits.put("/placements/:id", async (c) => {
 cardsDeposits.post("/placements/:id/mature", async (c) => {
   const o = await body(c, z.object({ date: zDate.optional(), amount: zCents.positive().optional() }));
   maturePlacement(idParam(c), o);
+  takeSnapshot();
   if (o.date) scheduleRebuild(o.date);
   return c.json({ ok: true });
 });
 
 cardsDeposits.delete("/placements/:id", (c) => {
   const start = deletePlacement(idParam(c));
+  takeSnapshot();
   if (start) scheduleRebuild(start);
   return c.json({ ok: true });
 });

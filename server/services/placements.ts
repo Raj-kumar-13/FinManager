@@ -27,6 +27,7 @@ export interface Placement {
   rate: number | null;
   from_account_id: number | null;
   payout_account_id: number | null;
+  tracking_only: number;
   status: "active" | "matured";
 }
 
@@ -45,7 +46,7 @@ export function accruedOn(p: Pick<Placement, "start_date" | "maturity_date" | "p
 
 /** Accrued interest per fixed-income account (native cents) as of `day`. */
 export function accruedByAccount(day = today()) {
-  const rows = db.prepare("SELECT * FROM placements WHERE status = 'active'").all() as Placement[];
+  const rows = db.prepare("SELECT * FROM placements WHERE status = 'active' AND tracking_only = 0").all() as Placement[];
   const map = new Map<number, number>();
   for (const p of rows) map.set(p.account_id, (map.get(p.account_id) ?? 0) + accruedOn(p, day));
   return map;
@@ -71,12 +72,13 @@ function idleCash(p: Placement) {
     .prepare("SELECT a.opening_balance + COALESCE((SELECT SUM(amount) FROM transactions WHERE account_id = a.id AND date <= ?), 0) b FROM accounts a WHERE a.id = ?")
     .get(p.start_date, p.account_id) as { b: number };
   const locked = db
-    .prepare("SELECT COALESCE(SUM(principal), 0) s FROM placements WHERE account_id = ? AND id != ? AND start_date <= ? AND (maturity_date > ? OR status = 'active')")
+    .prepare("SELECT COALESCE(SUM(principal), 0) s FROM placements WHERE account_id = ? AND id != ? AND tracking_only = 0 AND start_date <= ? AND (maturity_date > ? OR status = 'active')")
     .get(p.account_id, p.id, p.start_date, p.start_date) as { s: number };
   return Math.max(0, bal.b - locked.s);
 }
 
 function bookOpen(p: Placement) {
+  if (p.tracking_only) return;
   const tid = crypto.randomUUID();
   const label = `${title(p)} purchase`;
   // Reuse cash already sitting in the account first (rollovers, or money you moved in earlier);
@@ -92,6 +94,7 @@ function bookOpen(p: Placement) {
 }
 
 function bookMaturity(p: Placement) {
+  if (p.tracking_only) return;
   const interest = p.maturity_value - p.principal;
   if (interest) ins().run(p.maturity_date, p.account_id, interest, interestCategoryId(), `${title(p)} interest`, "income", null, `placement:${p.id}:interest`);
   if (p.payout_account_id) {
@@ -119,6 +122,7 @@ export interface PlacementInput {
   rate?: number | null;
   fromAccountId?: number | null;
   payoutAccountId?: number | null;
+  trackingOnly?: boolean;
 }
 
 function validate(i: PlacementInput) {
@@ -126,6 +130,7 @@ function validate(i: PlacementInput) {
   if (!a || a.type !== "fixed_income") throw new HttpError(400, "Pick a 'T-bills & deposits' account");
   if (i.maturityDate <= i.startDate) throw new HttpError(400, "Maturity must be after the start date");
   if (i.maturityValue < i.principal) throw new HttpError(400, "Maturity value can't be less than the amount paid");
+  if (i.trackingOnly) return;
   for (const other of [i.fromAccountId, i.payoutAccountId]) {
     if (!other) continue;
     const o = acct(other);
@@ -151,10 +156,22 @@ export function createPlacement(i: PlacementInput) {
     const id = Number(
       db
         .prepare(
-          `INSERT INTO placements(account_id, kind, label, start_date, maturity_date, principal, maturity_value, rate, from_account_id, payout_account_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO placements(account_id, kind, label, start_date, maturity_date, principal, maturity_value, rate, from_account_id, payout_account_id, tracking_only)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(i.accountId, i.kind, i.label, i.startDate, i.maturityDate, i.principal, i.maturityValue, i.rate ?? null, i.fromAccountId ?? null, i.payoutAccountId ?? null).lastInsertRowid,
+        .run(
+          i.accountId,
+          i.kind,
+          i.label,
+          i.startDate,
+          i.maturityDate,
+          i.principal,
+          i.maturityValue,
+          i.rate ?? null,
+          i.trackingOnly ? null : (i.fromAccountId ?? null),
+          i.trackingOnly ? null : (i.payoutAccountId ?? null),
+          i.trackingOnly ? 1 : 0,
+        ).lastInsertRowid,
     );
     book(id);
     return id;
@@ -168,8 +185,21 @@ export function updatePlacement(id: number, i: PlacementInput) {
     unbook(id, "all");
     db.prepare(
       `UPDATE placements SET account_id = ?, kind = ?, label = ?, start_date = ?, maturity_date = ?, principal = ?, maturity_value = ?, rate = ?,
-         from_account_id = ?, payout_account_id = ?, status = 'active' WHERE id = ?`,
-    ).run(i.accountId, i.kind, i.label, i.startDate, i.maturityDate, i.principal, i.maturityValue, i.rate ?? null, i.fromAccountId ?? null, i.payoutAccountId ?? null, id);
+         from_account_id = ?, payout_account_id = ?, tracking_only = ?, status = 'active' WHERE id = ?`,
+    ).run(
+      i.accountId,
+      i.kind,
+      i.label,
+      i.startDate,
+      i.maturityDate,
+      i.principal,
+      i.maturityValue,
+      i.rate ?? null,
+      i.trackingOnly ? null : (i.fromAccountId ?? null),
+      i.trackingOnly ? null : (i.payoutAccountId ?? null),
+      i.trackingOnly ? 1 : 0,
+      id,
+    );
     book(id);
   })();
 }
@@ -220,6 +250,7 @@ export function listPlacements() {
     const interest = p.maturity_value - p.principal;
     return {
       ...p,
+      trackingOnly: !!p.tracking_only,
       interest,
       accrued: p.status === "active" ? accruedOn(p, t) : interest,
       termDays: term,

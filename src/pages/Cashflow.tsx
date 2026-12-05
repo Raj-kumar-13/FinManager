@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { ChevronLeft, ChevronRight, Plus, Search, X } from "lucide-react";
-import type { AnalyticsCategory, AnalyticsMonth, Transaction } from "@/lib/api";
-import { useAccounts, useAnalytics, useCategories, useTransactions } from "@/lib/queries";
+import type { Account, AnalyticsCategory, AnalyticsMonth, CardSummary, Transaction } from "@/lib/api";
+import type { CardCashback } from "@/lib/cashbackTypes";
+import { useAccounts, useAnalytics, useCards, useCategories, useTransactions } from "@/lib/queries";
+import { useAllCashback } from "@/components/CashbackPanel";
 import { useUI } from "@/lib/store";
 import { byYear, stackRow, stackSeries, sumCategories } from "@/lib/analytics";
 import { localToday, monthLabel, money, pct, shiftMonth } from "@/lib/format";
 import { Button, Card, CardHeader, Chip, Input, Modal, Money, Segmented, Skeleton, cx } from "@/components/ui";
-import { IncomeSpendBars, StackedSpendBars } from "@/components/charts";
+import { BalanceLine, IncomeSpendBars, StackedSpendBars } from "@/components/charts";
 import { SpendingBreakdown } from "@/components/SpendingBreakdown";
 import { Ledger, TxEditor } from "@/components/Ledger";
 import { CashCalendar } from "@/components/CashCalendar";
@@ -78,7 +80,9 @@ export default function Cashflow() {
           <span className="min-w-0 flex-1 truncate">
             Only <span className="font-semibold">{account?.name ?? "this account"}</span>
             {account?.institution ? <span className="text-muted"> · {account.institution}</span> : null}
-            <span className="hidden text-muted sm:inline"> — all income and spending on it</span>
+            <span className="hidden text-muted sm:inline">
+              {account?.type === "brokerage" ? " — deposits, withdrawals and cash activity" : " — all income and spending on it"}
+            </span>
           </span>
           <Link to="/networth" className="hidden text-xs font-medium text-accent-fg hover:underline sm:inline">
             Accounts
@@ -90,8 +94,8 @@ export default function Cashflow() {
       )}
       {view === "transactions" && <TransactionsView key={accountId ?? "all"} accountId={accountId} months={months} categories={categories} incomeCats={incomeCats} loading={analytics.isLoading} />}
       {view === "calendar" && <CalendarView accountId={accountId} />}
-      {view === "monthly" && <MonthlyView months={months} categories={categories} incomeCats={incomeCats} loading={analytics.isLoading} />}
-      {view === "yearly" && <YearlyView months={months} categories={categories} incomeCats={incomeCats} loading={analytics.isLoading} />}
+      {view === "monthly" && <MonthlyView months={months} categories={categories} incomeCats={incomeCats} loading={analytics.isLoading} balances={analytics.data?.balances} account={account} />}
+      {view === "yearly" && <YearlyView months={months} categories={categories} incomeCats={incomeCats} loading={analytics.isLoading} account={account} />}
     </div>
   );
 }
@@ -103,9 +107,9 @@ interface ViewProps {
   loading: boolean;
 }
 
-function Stat({ label, value, sub, highlight }: { label: string; value: React.ReactNode; sub?: React.ReactNode; highlight?: boolean }) {
+function Stat({ label, value, sub, highlight, className }: { label: string; value: React.ReactNode; sub?: React.ReactNode; highlight?: boolean; className?: string }) {
   return (
-    <Card className={cx("p-4", highlight && "border-accent/40 bg-gradient-to-br from-accent/10 to-surface")}>
+    <Card className={cx("p-4", highlight && "border-accent/40 bg-gradient-to-br from-accent/10 to-surface", className)}>
       <div className="text-xs font-medium text-muted">{label}</div>
       <div className="mt-2 text-xl font-semibold tracking-tight sm:text-2xl">{value}</div>
       {sub && <div className="mt-1 truncate text-[11px] text-subtle">{sub}</div>}
@@ -114,9 +118,10 @@ function Stat({ label, value, sub, highlight }: { label: string; value: React.Re
 }
 
 function PeriodStats({ cur, prev, prevLabel, days }: { cur: AnalyticsMonth; prev?: AnalyticsMonth; prevLabel: string; days: number }) {
-  const net = cur.income - cur.spent;
+  const invested = cur.invested ?? 0;
+  const kept = cur.income - cur.spent - invested;
   return (
-    <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+    <section className="grid grid-cols-2 gap-3 lg:grid-cols-5">
       <Stat label="Income" value={<Money cents={cur.income} tone="pos" />} sub={prev ? <>{prevLabel}: <Money cents={prev.income} /></> : undefined} />
       <Stat
         label="Spending"
@@ -124,16 +129,21 @@ function PeriodStats({ cur, prev, prevLabel, days }: { cur: AnalyticsMonth; prev
         sub={prev ? <>{prevLabel}: <Money cents={prev.spent} /></> : "Card purchases count when made; bill payments aren't counted again"}
       />
       <Stat
-        label={net >= 0 ? "Saved" : "Overspent"}
+        label={invested >= 0 ? "Invested" : "Taken out of investments"}
+        value={<Money cents={invested} sign={invested < 0} />}
+        sub="Moved into brokerages & investing categories"
+      />
+      <Stat
+        label={kept >= 0 ? "Savings" : "Drawn from savings"}
         highlight
-        value={<Money cents={Math.abs(net)} tone={net >= 0 ? "pos" : "neg"} />}
+        value={<Money cents={Math.abs(kept)} tone={kept >= 0 ? "pos" : "neg"} />}
         sub={
           cur.income > 0
-            ? `${pct(net / cur.income, { decimals: 0 })} of income${cur.invested ? ` · ${money(cur.invested, { decimals: 0 })} of it invested` : ""}`
-            : "No income recorded"
+            ? `${pct(kept / cur.income, { decimals: 0 })} of income left as cash`
+            : "After spending & investing"
         }
       />
-      <Stat label="Average spend / day" value={<Money cents={days ? Math.round(cur.spent / days) : 0} />} sub={`over ${days} day${days === 1 ? "" : "s"}`} />
+      <Stat className="col-span-2 lg:col-span-1" label="Average spend / day" value={<Money cents={days ? Math.round(cur.spent / days) : 0} />} sub={`over ${days} day${days === 1 ? "" : "s"}`} />
     </section>
   );
 }
@@ -160,7 +170,7 @@ function cycleFor(startDay: number, month: string, today: string) {
 }
 
 /** Totals for everything on one account in a period — transfers included, since they move its balance. */
-function accountTotals(rows: Transaction[], cats: { id: number; parent_id: number | null }[]) {
+function accountTotals(rows: Transaction[], cats: { id: number; parent_id: number | null }[], includeTransfersInFlow = false) {
   const parentOf = new Map(cats.map((c) => [c.id, c.parent_id]));
   const m: AnalyticsMonth = { month: "", income: 0, spent: 0, spend: {}, earn: {}, spendSub: {}, earnSub: {} };
   let moneyIn = 0,
@@ -175,6 +185,17 @@ function accountTotals(rows: Transaction[], cats: { id: number; parent_id: numbe
     if (t.kind === "transfer" || t.kind === "adjustment") {
       if (t.amount >= 0) transfersIn += t.amount;
       else transfersOut -= t.amount;
+      if (t.kind === "transfer" && includeTransfersInFlow) {
+        if (t.amount >= 0) {
+          m.income += t.amount;
+          add(m.earn, "transfer_in", t.amount);
+          add(m.earnSub, "transfer_in", t.amount);
+        } else {
+          m.spent -= t.amount;
+          add(m.spend, "transfer_out", -t.amount);
+          add(m.spendSub, "transfer_out", -t.amount);
+        }
+      }
       continue;
     }
     const leaf = String(t.category_id ?? "none");
@@ -193,30 +214,64 @@ function accountTotals(rows: Transaction[], cats: { id: number; parent_id: numbe
   return { m, moneyIn, moneyOut, transfersIn, transfersOut, purchases, net: moneyIn - moneyOut };
 }
 
-function AccountStats({ t, isCard, currency }: { t: ReturnType<typeof accountTotals>; isCard: boolean; currency?: string }) {
+function AccountStats({
+  t,
+  isCard,
+  account,
+  card,
+  cashback,
+  month,
+  cycle,
+}: {
+  t: ReturnType<typeof accountTotals>;
+  isCard: boolean;
+  account?: Account;
+  card?: CardSummary;
+  cashback?: CardCashback;
+  month: string;
+  cycle: { from: string; to: string } | null;
+}) {
+  const currency = account?.currency;
+  const owed = Math.max(0, -(account?.cashBalance ?? 0));
+  const cardSub =
+    card?.configured && card.lastStatement.status === "paid"
+      ? "Last statement paid"
+      : card?.configured && card.lastStatement.due > 0
+        ? `Due ${shortDate(card.lastStatement.dueDate)} · ${money(card.lastStatement.due, { currency })}`
+        : account?.credit_limit
+          ? `${pct(owed / account.credit_limit, { decimals: 0 })} of ${money(account.credit_limit, { currency, decimals: 0 })} limit`
+          : "Current card balance";
+  const cbPeriods = cashback?.rules ? [cashback.current, ...cashback.history].filter((p): p is NonNullable<typeof p> => !!p) : [];
+  const cbPeriod =
+    (cycle ? cbPeriods.find((p) => p.to === cycle.to || (p.from <= cycle.to && p.to >= cycle.from)) : undefined) ??
+    cbPeriods.find((p) => p.from.slice(0, 7) <= month && p.to.slice(0, 7) >= month) ??
+    cashback?.current ??
+    null;
+  const cbSub = !cashback?.rules
+    ? "Set up cashback on Net Worth"
+    : !cbPeriod
+      ? "Outside tracked periods"
+      : `${cbPeriod.label}${cashback.period === "quarter" ? " · quarterly est." : cbPeriod.cap != null ? ` · cap ${money(cbPeriod.cap, { currency, decimals: 0 })}` : ""}`;
   return (
     <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
       {isCard ? (
         <>
           <Stat label="Spent" value={<Money cents={t.m.spent} currency={currency} />} sub="Purchases less refunds" />
           <Stat label="Payments" value={<Money cents={t.transfersIn} currency={currency} tone="pos" />} sub="Bills paid to the card" />
+          <Stat label="Balance owed" highlight value={<Money cents={owed} currency={currency} tone={owed > 0 ? "neg" : "pos"} />} sub={cardSub} />
+          <Stat
+            label="Estd. cashback"
+            value={cbPeriod ? <Money cents={cbPeriod.cashback} currency={currency} tone={cbPeriod.cashback > 0 ? "pos" : "muted"} /> : <span className="text-muted">—</span>}
+            sub={cbSub}
+          />
         </>
       ) : (
         <>
-          <Stat label="Money in" value={<Money cents={t.moneyIn} currency={currency} tone="pos" />} sub={`${money(t.m.income, { decimals: 0 })} income · ${money(t.transfersIn, { decimals: 0 })} transfers`} />
-          <Stat label="Money out" value={<Money cents={t.moneyOut} currency={currency} />} sub={`${money(t.m.spent, { decimals: 0 })} spent · ${money(t.transfersOut, { decimals: 0 })} transfers`} />
+          <Stat label="Money in" value={<Money cents={t.moneyIn} currency={currency} tone="pos" />} sub={`${money(t.m.income - (account?.type === "brokerage" ? t.transfersIn : 0), { decimals: 0, currency })} income · ${money(t.transfersIn, { decimals: 0, currency })} transfers`} />
+          <Stat label="Money out" value={<Money cents={t.moneyOut} currency={currency} />} sub={`${money(t.m.spent - (account?.type === "brokerage" ? t.transfersOut : 0), { decimals: 0, currency })} spent · ${money(t.transfersOut, { decimals: 0, currency })} transfers`} />
+          <Stat label="Net change" highlight value={<Money cents={t.net} currency={currency} sign tone="auto" />} sub="Everything in minus everything out" />
+          <Stat label={account?.type === "brokerage" ? "Deposits" : "Spent"} value={<Money cents={account?.type === "brokerage" ? t.transfersIn : t.m.spent} currency={currency} />} sub={account?.type === "brokerage" ? "Transfers into this account" : "Expenses on this account"} />
         </>
-      )}
-      <Stat
-        label={isCard ? "Change in amount owed" : "Net change"}
-        highlight
-        value={<Money cents={isCard ? -t.net : t.net} currency={currency} sign tone={isCard ? (t.net >= 0 ? "pos" : "neg") : "auto"} />}
-        sub={isCard ? (t.net >= 0 ? "Paid down more than you spent" : "Spent more than you paid") : "Everything in minus everything out"}
-      />
-      {isCard ? (
-        <Stat label="Purchases" value={<span className="num">{t.purchases}</span>} sub={t.purchases ? `avg ${money(Math.round(t.m.spent / t.purchases), { decimals: 0 })}` : undefined} />
-      ) : (
-        <Stat label="Spent" value={<Money cents={t.m.spent} currency={currency} />} sub="Expenses on this account" />
       )}
     </section>
   );
@@ -248,24 +303,34 @@ function TransactionsView({ months, categories, incomeCats, loading, accountId }
   // One account: cards follow their billing cycle (the one closing in the chosen month), others the month.
   const account = useAccounts().data?.find((a) => a.id === accountId);
   const isCard = account?.type === "credit_card";
+  const card = useCards().data?.find((c) => c.id === accountId);
+  const cashback = useAllCashback().data?.find((c) => c.cardId === accountId);
   const cycle = isCard && account?.statement_day ? cycleFor(account.statement_day, month, localToday()) : null;
   const period = debounced ? {} : cycle ? { from: cycle.from, to: cycle.to } : { month };
   const scopedRows = useTransactions({ accountId, ...(cycle ? { from: cycle.from, to: cycle.to } : { month }), limit: 2000 }, !!accountId);
   const allCatsForTotals = useCategories().data ?? [];
-  const acct = useMemo(() => (accountId ? accountTotals(scopedRows.data ?? [], allCatsForTotals) : null), [accountId, scopedRows.data, allCatsForTotals]);
+  const acct = useMemo(() => (accountId ? accountTotals(scopedRows.data ?? [], allCatsForTotals, account?.type === "brokerage") : null), [accountId, scopedRows.data, allCatsForTotals, account?.type]);
 
+  const isTransferSlice = categoryId === "transfer_in" || categoryId === "transfer_out";
   const txs = useTransactions({
     ...period, // searching spans all time
     q: debounced,
-    categoryId: categoryId && categoryId !== "none" ? categoryId : undefined,
+    categoryId: categoryId && categoryId !== "none" && !isTransferSlice ? categoryId : undefined,
     uncategorized: categoryId === "none" || filter === "uncategorized" ? 1 : undefined,
-    kind: filter === "expense" || filter === "income" || filter === "transfer" ? filter : undefined,
+    kind: isTransferSlice ? "transfer" : filter === "expense" || filter === "income" || filter === "transfer" ? filter : undefined,
     source: filter === "email" ? "email" : undefined,
     accountId,
     // Investing (broker / T-bill accounts and deposits into them) is kept out of cash flow.
     flow: 1,
     investing: filter === "investing" ? 1 : undefined,
   });
+  const ledgerTxs = useMemo(
+    () =>
+      isTransferSlice && txs.data
+        ? txs.data.filter((t) => (categoryId === "transfer_in" ? t.amount >= 0 : t.amount < 0))
+        : txs.data,
+    [isTransferSlice, txs.data, categoryId],
+  );
   const allCats = useCategories().data ?? [];
   const uncategorizedCount = useTransactions({ month, uncategorized: 1, accountId, flow: 1 }).data?.length ?? 0;
 
@@ -282,7 +347,13 @@ function TransactionsView({ months, categories, incomeCats, loading, accountId }
     const sum = sumCategories(prior, mode);
     return Object.fromEntries(Object.entries(sum).map(([k, v]) => [k, v / prior.length]));
   }, [months, month, mode]);
-  const selectedName = categoryId ? (categories.find((c) => c.id === categoryId)?.name ?? "Category") : null;
+  const selectedName = categoryId
+    ? categoryId === "transfer_in"
+      ? "Deposits"
+      : categoryId === "transfer_out"
+        ? "Withdrawals"
+        : (categories.find((c) => c.id === categoryId)?.name ?? "Category")
+    : null;
 
   return (
     <>
@@ -292,7 +363,7 @@ function TransactionsView({ months, categories, incomeCats, loading, accountId }
         </p>
       )}
       {acct ? (
-        scopedRows.isLoading ? <Skeleton className="h-28 rounded-2xl" /> : <AccountStats t={acct} isCard={isCard} />
+        scopedRows.isLoading ? <Skeleton className="h-28 rounded-2xl" /> : <AccountStats t={acct} isCard={isCard} account={account} card={card} cashback={cashback} month={month} cycle={cycle} />
       ) : loading ? (
         <Skeleton className="h-28 rounded-2xl" />
       ) : (
@@ -332,6 +403,7 @@ function TransactionsView({ months, categories, incomeCats, loading, accountId }
                 averageLabel="usual"
                 centerLabel={mode === "spend" ? "Spent" : "Earned"}
                 emptyText={mode === "spend" ? "No spending this month yet." : "No income this month yet."}
+                positiveIsGood={mode === "earn"}
               />
             )}
           </div>
@@ -372,7 +444,7 @@ function TransactionsView({ months, categories, incomeCats, loading, accountId }
               )}
             </div>
           </div>
-          <Ledger txs={txs.data} loading={txs.isLoading} categories={allCats} onEdit={setEditing} searching={!!debounced} netAll={!!accountId} />
+          <Ledger txs={ledgerTxs} loading={txs.isLoading} categories={allCats} onEdit={setEditing} searching={!!debounced} netAll={!!accountId} />
         </Card>
       </div>
       <Modal open={!!editing} onOpenChange={(o) => !o && setEditing(null)} title="Edit transaction">
@@ -397,16 +469,22 @@ function YearNav({ year, setYear, min, max }: { year: number; setYear: (y: numbe
   );
 }
 
-function MonthlyView({ months, categories, incomeCats, loading }: ViewProps) {
+function MonthlyView({ months, categories, incomeCats, loading, balances, account }: ViewProps & { balances?: { month: string; balance: number }[]; account?: Account }) {
   const { month, setMonth } = useUI();
   const today = localToday();
   const thisYear = Number(today.slice(0, 4));
   const minYear = months.length ? Number(months[0].month.slice(0, 4)) : thisYear;
   const [year, setYear] = useState(Number(month.slice(0, 4)));
   const [mode, setMode] = useState<"spend" | "earn">("spend");
+  const isBroker = account?.type === "brokerage";
   const byMonth = new Map(months.map((m) => [m.month, m]));
+  const balByMonth = new Map((balances ?? []).map((b) => [b.month, b.balance]));
   const yearMonths = MONTHS.map((_, i) => `${year}-${String(i + 1).padStart(2, "0")}`).filter((m) => m <= today.slice(0, 7));
   const rows = yearMonths.map((m) => byMonth.get(m) ?? emptyMonth(m));
+  const balPoints = yearMonths
+    .filter((m) => balByMonth.has(m))
+    .map((m) => ({ key: m, label: MONTHS[Number(m.slice(5, 7)) - 1], balance: balByMonth.get(m)! }));
+  const balChange = balPoints.length > 1 ? balPoints[balPoints.length - 1].balance - balPoints[0].balance : null;
   const selected = month.startsWith(String(year)) ? month : yearMonths[yearMonths.length - 1];
   const sel = byMonth.get(selected) ?? emptyMonth(selected);
   const series = useMemo(() => stackSeries(categories), [categories]);
@@ -416,7 +494,7 @@ function MonthlyView({ months, categories, incomeCats, loading }: ViewProps) {
     const sum = sumCategories(prior, mode);
     return Object.fromEntries(Object.entries(sum).map(([k, v]) => [k, v / prior.length]));
   }, [months, selected, mode]);
-  const totals = rows.reduce((t, r) => ({ income: t.income + r.income, spent: t.spent + r.spent }), { income: 0, spent: 0 });
+  const totals = rows.reduce((t, r) => ({ income: t.income + r.income, spent: t.spent + r.spent, invested: t.invested + (r.invested ?? 0) }), { income: 0, spent: 0, invested: 0 });
 
   if (loading) return <Skeleton className="h-96 rounded-2xl" />;
   return (
@@ -424,19 +502,29 @@ function MonthlyView({ months, categories, incomeCats, loading }: ViewProps) {
       <div className="flex flex-wrap items-center gap-3">
         <YearNav year={year} setYear={setYear} min={minYear} max={thisYear} />
         <span className="text-sm text-muted">
-          {year}: <Money cents={totals.income} tone="pos" /> in · <Money cents={totals.spent} /> out · <Money cents={totals.income - totals.spent} sign tone="auto" /> net
+          {year}: <Money cents={totals.income} tone="pos" /> in · <Money cents={totals.spent} /> out
+          {!account && (
+            <>
+              {" "}· <Money cents={totals.invested} /> invested · <Money cents={totals.income - totals.spent - totals.invested} sign tone="auto" /> saved
+            </>
+          )}
+          {account && (
+            <>
+              {" "}· <Money cents={totals.income - totals.spent} sign tone="auto" /> net
+            </>
+          )}
         </span>
       </div>
 
       <div className="grid gap-4 md:gap-5 xl:grid-cols-2">
         <Card>
-          <CardHeader title="Income vs spending" subtitle="Click a month to see its breakdown" />
+          <CardHeader title={isBroker ? "Deposits vs withdrawals" : "Income vs spending"} subtitle="Click a month to see its breakdown" />
           <div className="px-3 pb-3">
             <IncomeSpendBars data={rows.map((r) => ({ key: r.month, label: MONTHS[Number(r.month.slice(5, 7)) - 1], income: r.income, spent: r.spent }))} selected={selected} onSelect={(k) => k && setMonth(k)} />
           </div>
         </Card>
         <Card>
-          <CardHeader title="Spending by category" subtitle="Top categories; the rest grouped as Other" />
+          <CardHeader title={isBroker ? "Outflows by category" : "Spending by category"} subtitle="Top categories; the rest grouped as Other" />
           <div className="px-3 pb-3">
             <StackedSpendBars
               data={rows.map((r) => ({ key: r.month, label: MONTHS[Number(r.month.slice(5, 7)) - 1], ...stackRow(r.spend, categories) }))}
@@ -450,6 +538,26 @@ function MonthlyView({ months, categories, incomeCats, loading }: ViewProps) {
 
       <Card>
         <CardHeader
+          title={account ? `${account.name} balance` : "Bank & cash balance"}
+          subtitle={
+            balChange != null ? (
+              <span>
+                <Money cents={balChange} sign tone="auto" /> across {year} · {account ? "month-end balance" : "checking, savings & cash at month-end"}
+              </span>
+            ) : account ? (
+              "Month-end balance"
+            ) : (
+              "Money across checking, savings & cash at month-end"
+            )
+          }
+        />
+        <div className="px-3 pb-3">
+          <BalanceLine data={balPoints} label={account ? `${account.name} balance` : "Bank & cash balance"} />
+        </div>
+      </Card>
+
+      <Card>
+        <CardHeader
           title={`${monthLabel(selected, true)} breakdown`}
           subtitle={`Compared with your average over the previous 12 months`}
           action={
@@ -458,14 +566,14 @@ function MonthlyView({ months, categories, incomeCats, loading }: ViewProps) {
               value={mode}
               onChange={setMode}
               options={[
-                { value: "spend", label: "Spending" },
-                { value: "earn", label: "Income" },
+                { value: "spend", label: isBroker ? "Outflows" : "Spending" },
+                { value: "earn", label: isBroker ? "Inflows" : "Income" },
               ]}
             />
           }
         />
         <div className="px-4 pb-5">
-          <SpendingBreakdown totals={mode === "spend" ? sel.spend : sel.earn} subTotals={mode === "spend" ? sel.spendSub : sel.earnSub} categories={mode === "spend" ? categories : incomeCats} average={average} averageLabel="12-mo avg" centerLabel={mode === "spend" ? "Spent" : "Earned"} layout="side" />
+          <SpendingBreakdown totals={mode === "spend" ? sel.spend : sel.earn} subTotals={mode === "spend" ? sel.spendSub : sel.earnSub} categories={mode === "spend" ? categories : incomeCats} average={average} averageLabel="12-mo avg" centerLabel={mode === "spend" ? (isBroker ? "Out" : "Spent") : isBroker ? "In" : "Earned"} layout="side" positiveIsGood={mode === "earn"} />
         </div>
       </Card>
 
@@ -475,13 +583,15 @@ function MonthlyView({ months, categories, incomeCats, loading }: ViewProps) {
         categories={categories}
         selected={selected}
         onSelect={setMonth}
+        scoped={!!account}
+        isBrokerage={account?.type === "brokerage"}
       />
     </>
   );
 }
 
 // ── Yearly ────────────────────────────────────────────────────────────────
-function YearlyView({ months, categories, incomeCats, loading }: ViewProps) {
+function YearlyView({ months, categories, incomeCats, loading, account }: ViewProps & { account?: Account }) {
   const years = useMemo(() => byYear(months), [months]);
   const [selected, setSelected] = useState<string>(localToday().slice(0, 4));
   const [mode, setMode] = useState<"spend" | "earn">("spend");
@@ -490,27 +600,40 @@ function YearlyView({ months, categories, incomeCats, loading }: ViewProps) {
   if (loading) return <Skeleton className="h-96 rounded-2xl" />;
   if (!sel) return <Card className="p-10 text-center text-sm text-muted">No transactions yet.</Card>;
   const perMonth = Object.fromEntries(Object.entries(mode === "spend" ? sel.spend : sel.earn).map(([k, v]) => [k, v]));
+  const isBroker = account?.type === "brokerage";
+  const invested = sel.invested ?? 0;
+  const kept = sel.income - sel.spent - invested;
   return (
     <>
       <div className="grid gap-4 md:gap-5 xl:grid-cols-2">
         <Card>
-          <CardHeader title="Income vs spending by year" subtitle={years.length === 1 ? "More bars appear as years go by" : "Click a year to see its breakdown"} />
+          <CardHeader title={isBroker ? "Deposits vs withdrawals by year" : "Income vs spending by year"} subtitle={years.length === 1 ? "More bars appear as years go by" : "Click a year to see its breakdown"} />
           <div className="px-3 pb-3">
             <IncomeSpendBars data={years.map((y) => ({ key: y.month, label: y.month, income: y.income, spent: y.spent }))} selected={sel.month} onSelect={(k) => k && setSelected(k)} />
           </div>
         </Card>
         <Card>
-          <CardHeader title="Spending by category" subtitle="Per year" />
+          <CardHeader title={isBroker ? "Outflows by category" : "Spending by category"} subtitle="Per year" />
           <div className="px-3 pb-3">
             <StackedSpendBars data={years.map((y) => ({ key: y.month, label: y.month, ...stackRow(y.spend, categories) }))} series={series} selected={sel.month} onSelect={(k) => k && setSelected(k)} />
           </div>
         </Card>
       </div>
-      <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat label={`Income ${sel.month}`} value={<Money cents={sel.income} tone="pos" />} sub={`${sel.count} month${sel.count === 1 ? "" : "s"} of data`} />
-        <Stat label={`Spending ${sel.month}`} value={<Money cents={sel.spent} />} />
-        <Stat label="Saved" highlight value={<Money cents={sel.income - sel.spent} sign tone="auto" />} sub={sel.income ? `${pct((sel.income - sel.spent) / sel.income, { decimals: 0 })} of income` : undefined} />
-        <Stat label="Average spend / month" value={<Money cents={Math.round(sel.spent / Math.max(1, sel.count))} />} />
+      <section className={cx("grid grid-cols-2 gap-3", account ? "lg:grid-cols-4" : "lg:grid-cols-5")}>
+        <Stat label={`${isBroker ? "Money in" : "Income"} ${sel.month}`} value={<Money cents={sel.income} tone="pos" />} sub={`${sel.count} month${sel.count === 1 ? "" : "s"} of data`} />
+        <Stat label={`${isBroker ? "Money out" : "Spending"} ${sel.month}`} value={<Money cents={sel.spent} />} />
+        {!account && <Stat label={`Invested ${sel.month}`} value={<Money cents={invested} />} sub="Moved into brokerages & investing categories" />}
+        {account ? (
+          <Stat label="Net" highlight value={<Money cents={sel.income - sel.spent} sign tone="auto" />} sub={isBroker ? "Deposits minus withdrawals" : sel.income ? `${pct((sel.income - sel.spent) / sel.income, { decimals: 0 })} of income` : undefined} />
+        ) : (
+          <Stat
+            label={kept >= 0 ? "Savings" : "Drawn from savings"}
+            highlight
+            value={<Money cents={Math.abs(kept)} tone={kept >= 0 ? "pos" : "neg"} />}
+            sub={sel.income ? `${pct(kept / sel.income, { decimals: 0 })} of income left as cash` : undefined}
+          />
+        )}
+        <Stat className={account ? undefined : "col-span-2 lg:col-span-1"} label={isBroker ? "Average out / month" : "Average spend / month"} value={<Money cents={Math.round(sel.spent / Math.max(1, sel.count))} />} />
       </section>
       <Card>
         <CardHeader
@@ -521,17 +644,17 @@ function YearlyView({ months, categories, incomeCats, loading }: ViewProps) {
               value={mode}
               onChange={setMode}
               options={[
-                { value: "spend", label: "Spending" },
-                { value: "earn", label: "Income" },
+                { value: "spend", label: isBroker ? "Outflows" : "Spending" },
+                { value: "earn", label: isBroker ? "Inflows" : "Income" },
               ]}
             />
           }
         />
         <div className="px-4 pb-5">
-          <SpendingBreakdown totals={perMonth} categories={mode === "spend" ? categories : incomeCats} centerLabel={mode === "spend" ? "Spent" : "Earned"} layout="side" />
+          <SpendingBreakdown totals={perMonth} categories={mode === "spend" ? categories : incomeCats} centerLabel={mode === "spend" ? (isBroker ? "Out" : "Spent") : (isBroker ? "In" : "Earned")} layout="side" positiveIsGood={mode === "earn"} />
         </div>
       </Card>
-      <PeriodTable title="All years" rows={[...years].reverse().map((y) => ({ key: y.month, label: y.month, m: y, count: y.count }))} categories={categories} selected={sel.month} onSelect={setSelected} />
+      <PeriodTable title="All years" rows={[...years].reverse().map((y) => ({ key: y.month, label: y.month, m: y, count: y.count }))} categories={categories} selected={sel.month} onSelect={setSelected} scoped={!!account} isBrokerage={isBroker} />
     </>
   );
 }
@@ -542,12 +665,16 @@ function PeriodTable({
   categories,
   selected,
   onSelect,
+  scoped = false,
+  isBrokerage = false,
 }: {
   title: string;
   rows: { key: string; label: string; m: AnalyticsMonth; count?: number }[];
   categories: AnalyticsCategory[];
   selected: string;
   onSelect: (k: string) => void;
+  scoped?: boolean;
+  isBrokerage?: boolean;
 }) {
   const names = new Map(categories.map((c) => [c.id, c.name]));
   return (
@@ -558,23 +685,27 @@ function PeriodTable({
           <thead>
             <tr className="border-y border-border text-right text-[11px] tracking-wide text-subtle uppercase">
               <th className="px-4 py-2 text-left font-medium">Period</th>
-              <th className="px-3 py-2 font-medium">Income</th>
-              <th className="px-3 py-2 font-medium">Spending</th>
-              <th className="px-3 py-2 font-medium">Net</th>
-              <th className="px-3 py-2 font-medium">Saved</th>
+              <th className="px-3 py-2 font-medium">{isBrokerage ? "In / Deposits" : "Income"}</th>
+              <th className="px-3 py-2 font-medium">{isBrokerage ? "Out / Withdrawals" : "Spending"}</th>
+              {!scoped && <th className="px-3 py-2 font-medium">Invested</th>}
+              <th className="px-3 py-2 font-medium">{scoped ? "Net" : "Savings"}</th>
+              <th className="px-3 py-2 font-medium">Rate</th>
               <th className="px-4 py-2 text-left font-medium">Biggest category</th>
             </tr>
           </thead>
           <tbody>
             {rows.map(({ key, label, m }) => {
               const top = Object.entries(m.spend).sort((a, b) => b[1] - a[1])[0];
+              const invested = scoped ? 0 : (m.invested ?? 0);
+              const kept = m.income - m.spent - invested;
               return (
                 <tr key={key} onClick={() => onSelect(key)} className={cx("cursor-pointer border-b border-border/60 text-right last:border-0 hover:bg-surface-2/70", selected === key && "bg-accent/8")}>
                   <td className="px-4 py-2 text-left font-medium">{label}</td>
                   <td className="px-3 py-2"><Money cents={m.income} decimals={0} tone={m.income ? "pos" : "muted"} /></td>
                   <td className="px-3 py-2"><Money cents={m.spent} decimals={0} /></td>
-                  <td className="px-3 py-2"><Money cents={m.income - m.spent} decimals={0} sign tone="auto" /></td>
-                  <td className="num px-3 py-2 text-muted">{m.income > 0 ? pct((m.income - m.spent) / m.income, { decimals: 0 }) : "—"}</td>
+                  {!scoped && <td className="px-3 py-2"><Money cents={invested} decimals={0} tone={invested ? undefined : "muted"} /></td>}
+                  <td className="px-3 py-2"><Money cents={kept} decimals={0} sign tone="auto" /></td>
+                  <td className="num px-3 py-2 text-muted">{m.income > 0 ? pct(kept / m.income, { decimals: 0 }) : "—"}</td>
                   <td className="px-4 py-2 text-left text-xs text-muted">
                     {top ? (
                       <>

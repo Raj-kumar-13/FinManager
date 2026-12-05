@@ -67,7 +67,7 @@ function snapshotTotalsAt(date: string) {
   for (const r of rows) {
     net += r.value;
     if (LIQUID_TYPES.has(r.type)) cash += r.value;
-    if (r.type === "brokerage" || r.type === "retirement" || r.type === "fixed_income") invested += r.value;
+    if (r.type === "brokerage") invested += r.value;
   }
   return { net, cash, invested };
 }
@@ -93,7 +93,6 @@ core.get("/dashboard", (c) => {
   const prevEnd = isCurrent ? `${prevMonth}-${String(Math.min(Number(t.slice(8, 10)), pb.days)).padStart(2, "0")}` : pb.end;
   const pcf = cashflow(pb.start, prevEnd);
   const pcfFull = cashflow(pb.start, pb.end);
-  const brokerageCash = bs.accounts.filter((a) => a.type === "brokerage").reduce((s, a) => s + (a.valueBase - a.holdingsValue), 0);
 
   // Allocation by asset class across all assets.
   const fx = fxRates();
@@ -139,7 +138,7 @@ core.get("/dashboard", (c) => {
     kpis: {
       netWorth: { value: bs.netWorth, prev: prev?.net ?? null },
       cash: { value: bs.cash, prev: prev?.cash ?? null },
-      invested: { value: bs.invested + brokerageCash, prev: prev?.invested ?? null },
+      invested: { value: bs.invested, prev: prev?.invested ?? null },
       savingsRate: { value: cf.savingsRate, prev: pcfFull.savingsRate },
     },
     assets: bs.assets,
@@ -248,10 +247,20 @@ core.get("/networth/history", (c) => {
   const rows = db
     .prepare("SELECT s.date, a.type, SUM(s.value) value FROM snapshots s JOIN accounts a ON a.id = s.account_id GROUP BY s.date, a.type ORDER BY s.date")
     .all() as { date: string; type: string; value: number }[];
-  const byDate = new Map<string, { date: string; cash: number; investments: number; retirement: number; other: number; liabilities: number; net: number }>();
+  const byDate = new Map<string, { date: string; cash: number; investments: number; fixedIncome: number; retirement: number; other: number; liabilities: number; net: number }>();
   for (const r of rows) {
-    const d = byDate.get(r.date) ?? { date: r.date, cash: 0, investments: 0, retirement: 0, other: 0, liabilities: 0, net: 0 };
-    const k = LIQUID_TYPES.has(r.type) ? "cash" : r.type === "brokerage" || r.type === "fixed_income" ? "investments" : r.type === "retirement" ? "retirement" : r.type === "credit_card" || r.type === "loan" ? "liabilities" : "other";
+    const d = byDate.get(r.date) ?? { date: r.date, cash: 0, investments: 0, fixedIncome: 0, retirement: 0, other: 0, liabilities: 0, net: 0 };
+    const k = LIQUID_TYPES.has(r.type)
+      ? "cash"
+      : r.type === "brokerage"
+        ? "investments"
+        : r.type === "fixed_income"
+          ? "fixedIncome"
+          : r.type === "retirement"
+            ? "retirement"
+            : r.type === "credit_card" || r.type === "loan"
+              ? "liabilities"
+              : "other";
     d[k] += r.value;
     d.net += r.value;
     byDate.set(r.date, d);
@@ -345,7 +354,7 @@ core.get("/transactions", (c) => {
     where.push("(t.merchant LIKE @q OR t.note LIKE @q OR k.name LIKE @q OR kp.name LIKE @q)");
     params.q = `%${q.q}%`;
   }
-  if (q.categoryId) {
+  if (q.categoryId && Number.isInteger(Number(q.categoryId)) && Number(q.categoryId) > 0) {
     // A parent category includes its subcategories.
     where.push("(t.category_id = @cat OR t.category_id IN (SELECT id FROM categories WHERE parent_id = @cat))");
     params.cat = Number(q.categoryId);
@@ -521,7 +530,10 @@ core.get("/merchants", (c) => {
  */
 function flowScope(accountId: string | undefined) {
   const acc = Number(accountId);
-  return Number.isInteger(acc) && acc > 0 ? { sql: "t.kind IN ('income','expense') AND t.account_id = @acc", acc } : { sql: FLOW_ROW, acc: undefined };
+  if (!(Number.isInteger(acc) && acc > 0)) return { sql: FLOW_ROW, acc: undefined, accountType: null as string | null };
+  const row = db.prepare("SELECT type FROM accounts WHERE id = ?").get(acc) as { type: string } | undefined;
+  const isBroker = row?.type === "brokerage";
+  return { sql: isBroker ? "t.kind IN ('income','expense','transfer') AND t.account_id = @acc" : "t.kind IN ('income','expense') AND t.account_id = @acc", acc, accountType: row?.type ?? null };
 }
 
 core.get("/analytics/daily", (c) => {
@@ -539,8 +551,8 @@ core.get("/analytics/daily", (c) => {
   for (const r of rows) {
     const d = days.get(r.date) ?? { date: r.date, income: 0, spent: 0, count: 0 };
     const v = toBase(r.amount, r.currency, fx);
-    if (r.kind === "income") d.income += v;
-    else d.spent -= v;
+    if (r.kind === "income" || (r.kind === "transfer" && v >= 0)) d.income += v;
+    else d.spent += -v;
     d.count++;
     days.set(r.date, d);
   }
@@ -556,11 +568,13 @@ core.get("/analytics/monthly", (c) => {
   const scope = flowScope(c.req.query("accountId"));
   const rows = db
     .prepare(
-      `SELECT substr(t.date, 1, 7) month, t.kind, t.category_id, k.parent_id, SUM(t.amount) total, a.currency
+      `SELECT substr(t.date, 1, 7) month, t.kind, t.category_id, k.parent_id,
+         CASE WHEN t.kind = 'transfer' AND t.amount >= 0 THEN 'in' WHEN t.kind = 'transfer' THEN 'out' ELSE '' END dir,
+         SUM(t.amount) total, a.currency
        FROM transactions t JOIN accounts a ON a.id = t.account_id LEFT JOIN categories k ON k.id = t.category_id
-       WHERE ${scope.sql} GROUP BY month, t.kind, t.category_id, a.currency ORDER BY month`,
+       WHERE ${scope.sql} GROUP BY month, t.kind, dir, t.category_id, a.currency ORDER BY month`,
     )
-    .all({ acc: scope.acc }) as { month: string; kind: string; category_id: number | null; parent_id: number | null; total: number; currency: string }[];
+    .all({ acc: scope.acc }) as { month: string; kind: string; category_id: number | null; parent_id: number | null; dir: string; total: number; currency: string }[];
   type M = { month: string; income: number; spent: number; spend: Record<string, number>; earn: Record<string, number>; spendSub: Record<string, number>; earnSub: Record<string, number> };
   const months = new Map<string, M>();
   const allTime = new Map<string, number>();
@@ -568,9 +582,10 @@ core.get("/analytics/monthly", (c) => {
   for (const r of rows) {
     const m = months.get(r.month) ?? { month: r.month, income: 0, spent: 0, spend: {}, earn: {}, spendSub: {}, earnSub: {} };
     const v = toBase(r.total, r.currency, fx);
-    const leaf = String(r.category_id ?? "none");
-    const key = r.parent_id ? String(r.parent_id) : leaf;
-    if (r.kind === "income") {
+    const isIn = r.kind === "income" || (r.kind === "transfer" && r.dir === "in");
+    const leaf = r.kind === "transfer" ? (r.dir === "in" ? "transfer_in" : "transfer_out") : String(r.category_id ?? "none");
+    const key = r.kind === "transfer" ? leaf : r.parent_id ? String(r.parent_id) : leaf;
+    if (isIn) {
       m.income += v;
       add(m.earn, key, v);
       add(m.earnSub, leaf, v);
@@ -585,15 +600,30 @@ core.get("/analytics/monthly", (c) => {
   // Stable colour slots: the 7 biggest spending categories of all time get slots 1–7, the rest fold into "Other" (8).
   const ranked = [...allTime.entries()].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([k]) => k);
   const cats = db.prepare("SELECT id, name, icon, group_name, kind, parent_id FROM categories").all() as { id: number; name: string; icon: string; group_name: string; kind: string; parent_id: number | null }[];
+  const extraCats =
+    scope.accountType === "brokerage"
+      ? [
+          { id: "transfer_in", name: "Deposits", icon: "arrow-down-left", group: "Transfers", kind: "income", parent: null, slot: 3 },
+          { id: "transfer_out", name: "Withdrawals", icon: "arrow-up-right", group: "Transfers", kind: "expense", parent: null, slot: ranked.indexOf("transfer_out") },
+        ]
+      : [];
   const categories = [
     ...cats.map((k) => ({ id: String(k.id), name: k.name, icon: k.icon, group: k.group_name, kind: k.kind, parent: k.parent_id ? String(k.parent_id) : null, slot: ranked.indexOf(String(k.id)) })),
     { id: "none", name: "Uncategorized", icon: "circle", group: "Other", kind: "expense", parent: null, slot: ranked.indexOf("none") },
-  ].map((k) => ({ ...k, slot: k.slot >= 0 && k.slot < 7 ? k.slot + 1 : 8 }));
+    ...extraCats,
+  ].map((k) => ({ ...k, slot: k.id === "transfer_in" ? 3 : k.slot >= 0 && k.slot < 7 ? k.slot + 1 : 8 }));
   // Everyday view: how much of each month's savings went into investments.
   if (!scope.acc)
     for (const m of months.values()) {
       const b = monthBounds(m.month);
       (m as M & { invested?: number }).invested = investedBetween(b.start, b.end);
     }
-  return c.json({ months: [...months.values()], categories });
+  // Month-end bank/cash balances (or the scoped account's balance) for the Cashflow → Monthly line chart.
+  const balRows = scope.acc
+    ? (db.prepare("SELECT date, value FROM snapshots WHERE account_id = ? ORDER BY date").all(scope.acc) as { date: string; value: number }[])
+    : (db
+        .prepare("SELECT s.date, SUM(s.value) value FROM snapshots s JOIN accounts a ON a.id = s.account_id WHERE a.type IN ('checking','savings','cash') GROUP BY s.date ORDER BY s.date")
+        .all() as { date: string; value: number }[]);
+  const balances = balRows.filter((d, i) => i === balRows.length - 1 || balRows[i + 1].date.slice(0, 7) !== d.date.slice(0, 7)).map((d) => ({ month: d.date.slice(0, 7), balance: d.value }));
+  return c.json({ months: [...months.values()], categories, balances });
 });
