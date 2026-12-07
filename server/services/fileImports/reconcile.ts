@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { db } from "../../db.js";
 import { HttpError } from "../inbox.js";
-import { guessCategory, normalizeMerchant } from "../ledger.js";
+import { fxRates, guessCategory, learnMerchant, normalizeMerchant } from "../ledger.js";
 import { scheduleRebuild } from "../history.js";
 import { takeSnapshot } from "../snapshots.js";
 import { bestNameMatch, createBatch, edited, finishBatch, isSkipped, joinTransfer, recordSkips, skippedIds, transferCandidates, type Overrides, type Relinked, type TransferCandidate } from "./common.js";
@@ -39,7 +39,6 @@ export type ReconcileStatus = "new" | "matched" | "fix" | "skipped";
 
 interface PlannedRow extends StatementRow {
   merchant: string;
-  note: string;
   status: ReconcileStatus;
   match: LedgerTx | null;
   fix: { date?: string; amount?: number } | null;
@@ -98,7 +97,6 @@ function plan(stmt: Statement, sectionKey: string, accountId: number) {
   const rows: PlannedRow[] = section.rows.map((r) => ({
     ...r,
     merchant: rowMerchant(stmt.format, r),
-    note: [r.description, ...r.detail].filter((x) => x && x !== rowMerchant(stmt.format, r)).join(" · ").slice(0, 500),
     status: "new",
     match: null,
     fix: null,
@@ -164,7 +162,10 @@ function plan(stmt: Statement, sectionKey: string, accountId: number) {
   const ledgerBalance = (
     db.prepare("SELECT ? + COALESCE(SUM(amount), 0) b FROM transactions WHERE account_id = ? AND date <= ?").get(account.opening_balance, account.id, stmt.period.to) as { b: number }
   ).b;
-  return { section, account, rows, missing, ledgerBalance };
+  // A fresh account with nothing before this statement: its starting balance can come from the statement's opening one.
+  const before = (db.prepare("SELECT COUNT(*) n FROM transactions WHERE account_id = ? AND date < ?").get(account.id, earliest) as { n: number }).n;
+  const openingFix = !before && section.opening != null && section.opening !== account.opening_balance ? { from: account.opening_balance, to: section.opening } : null;
+  return { section, account, rows, missing, ledgerBalance, openingFix };
 }
 
 const within = (date: string, to: string) => date <= to;
@@ -184,25 +185,33 @@ export function previewStatement(stmt: Statement, filename: string, opts: { sect
     checks: section.checks,
     statementBalance: section.closing,
   };
-  if (!accountId) return { ...base, ledgerBalance: null, rows: [], missing: [] };
+  if (!accountId) return { ...base, ledgerBalance: null, openingFix: null, rows: [], missing: [] };
   const p = plan(stmt, section.key, accountId);
   const cats = new Map((db.prepare("SELECT id, name FROM categories").all() as { id: number; name: string }[]).map((c) => [c.id, c.name]));
   const to = stmt.period.to;
   return {
     ...base,
     ledgerBalance: p.ledgerBalance,
+    /** Set when the account has no history before this statement and its starting balance differs from the statement's opening balance. */
+    openingFix: p.openingFix,
     rows: p.rows.map((r) => ({
       id: r.id,
       date: r.date,
       postDate: r.postDate,
-      description: [r.description, ...r.detail].join(" · "),
+      description: r.description, // the bank's own label ("PAYNOW-FAST", "COFFEE HOUSE 1234 SINGAPORE"), for recognising the row
+
       merchant: r.merchant,
-      note: r.note,
       amount: r.amount,
       status: r.status,
       match: r.match && { id: r.match.id, date: r.match.date, amount: r.match.amount, merchant: r.match.merchant },
       fix: r.fix,
-      transfer: r.counterpart ? { accountName: r.counterpart.account_name, merchant: r.counterpart.merchant } : r.transfer ? { accountName: null, merchant: "" } : null,
+      /** Suggested: a transfer paired with a row on another account, one-sided (accountId null, e.g. a card payment from an untracked bank), or none. */
+      transfer: r.counterpart
+        ? { accountId: r.counterpart.account_id, accountName: r.counterpart.account_name, merchant: r.counterpart.merchant }
+        : r.transfer
+          ? { accountId: null, accountName: null, merchant: "" }
+          : null,
+      categoryId: r.categoryId,
       category: r.categoryId ? (cats.get(r.categoryId) ?? null) : null,
       /** Change to the balance on the statement date if this row is applied (added / corrected). */
       effect:
@@ -228,8 +237,12 @@ export interface StatementDecisions {
   keep: string[];
   /** Ledger rows not on the statement to delete. */
   remove: number[];
+  /** Take the account's starting balance from the statement (only offered when it has no earlier history). */
+  setOpening?: boolean;
   /** Label a new row lands with. */
   merchants: Record<string, string>;
+  /** Your choice for a new row: a category (null = uncategorised), or a transfer with another account ("outside" = an account FinManager doesn't track). */
+  choices?: Record<string, { categoryId: number | null } | { transfer: number | "outside" }>;
 }
 
 export function commitStatement(stmt: Statement, filename: string, d: StatementDecisions) {
@@ -260,6 +273,7 @@ export function commitStatement(stmt: Statement, filename: string, d: StatementD
     const insert = db.prepare(
       "INSERT INTO transactions(date, account_id, amount, category_id, merchant, note, kind, source, transfer_id, import_batch, external_id) VALUES (?, ?, ?, ?, ?, ?, ?, 'statement', ?, ?, ?)",
     );
+    const paired = new Set(p.rows.map((r) => r.counterpart?.id).filter((x): x is number => x != null));
     const incomeCat = (id: number | null) => (id ? (db.prepare("SELECT kind FROM categories WHERE id = ?").get(id) as { kind: string } | undefined)?.kind === "income" : false);
 
     for (const r of p.rows) {
@@ -298,15 +312,47 @@ export function commitStatement(stmt: Statement, filename: string, d: StatementD
       }
       if (isSkipped(r.id, overrides, remembered)) continue;
       const merchant = edited(d.merchants[r.id], r.merchant, 120) || r.merchant;
+      const choice = d.choices?.[r.id] ?? (r.counterpart ? { transfer: r.counterpart.account_id } : r.transfer ? { transfer: "outside" as const } : { categoryId: r.categoryId });
       let tid: string | null = null;
-      if (r.counterpart) {
-        tid = joinTransfer(r.counterpart.id, relinked);
-        result.linked++;
-      } else if (r.transfer) tid = crypto.randomUUID();
-      const kind = tid ? "transfer" : r.amount < 0 ? "expense" : incomeCat(r.categoryId) || (!r.categoryId && p.account.type !== "credit_card") ? "income" : "expense";
-      insert.run(r.date, p.account.id, r.amount, tid ? null : r.categoryId, merchant, r.note, kind, tid, batch, r.id);
+      let categoryId: number | null = null;
+      if ("transfer" in choice) {
+        if (choice.transfer === "outside") tid = crypto.randomUUID();
+        else {
+          const other = db.prepare("SELECT id, name, currency FROM accounts WHERE id = ? AND id != ?").get(choice.transfer, p.account.id) as { id: number; name: string; currency: string } | undefined;
+          if (!other) throw new HttpError(400, "The account picked for a transfer no longer exists");
+          // Pair with the other side when it's already in that account, otherwise add it there.
+          const existing =
+            r.counterpart?.account_id === other.id
+              ? r.counterpart
+              : other.currency === p.account.currency
+                ? transferCandidates({ notAccount: p.account.id, accountId: other.id, currency: other.currency, amount: r.amount, date: r.date }).find((c) => !paired.has(c.id))
+                : undefined;
+          if (existing) {
+            paired.add(existing.id);
+            tid = joinTransfer(existing.id, relinked);
+            result.linked++;
+          } else {
+            tid = crypto.randomUUID();
+            const fx = fxRates();
+            const otherAmount = other.currency === p.account.currency ? -r.amount : Math.round((-r.amount * (fx[p.account.currency] ?? 1)) / (fx[other.currency] ?? 1));
+            insert.run(r.date, other.id, otherAmount, null, `${r.amount < 0 ? "From" : "To"} ${p.account.name}`, "", "transfer", tid, batch, null);
+          }
+        }
+      } else {
+        categoryId = choice.categoryId;
+        if (d.choices?.[r.id] && categoryId) learnMerchant(merchant, categoryId);
+      }
+      const kind = tid ? "transfer" : r.amount < 0 ? "expense" : incomeCat(categoryId) || (!categoryId && p.account.type !== "credit_card") ? "income" : "expense";
+      insert.run(r.date, p.account.id, r.amount, categoryId, merchant, "", kind, tid, batch, r.id);
       result.added++;
       touch(r.date);
+    }
+
+    let openingBefore: { accountId: number; value: number } | null = null;
+    if (d.setOpening && p.openingFix) {
+      openingBefore = { accountId: p.account.id, value: p.account.opening_balance };
+      db.prepare("UPDATE accounts SET opening_balance = ? WHERE id = ?").run(p.openingFix.to, p.account.id);
+      touch(stmt.period.from);
     }
 
     for (const id of d.remove) {
@@ -320,7 +366,7 @@ export function commitStatement(stmt: Statement, filename: string, d: StatementD
     }
 
     // Nothing changed (statement already reconciled): no entry in Recent imports.
-    if (!fixes.length && !relinked.length && !deleted.length && !result.added && !skips.added.length && !skips.restored.length) {
+    if (!fixes.length && !relinked.length && !deleted.length && !result.added && !openingBefore && !skips.added.length && !skips.restored.length) {
       db.prepare("DELETE FROM import_batches WHERE id = ?").run(batch);
       result.batchId = "";
       return;
@@ -335,6 +381,7 @@ export function commitStatement(stmt: Statement, filename: string, d: StatementD
       fixes,
       relinked,
       deleted,
+      openingBefore,
       skipsAdded: skips.added,
       skipsRestored: skips.restored,
     });

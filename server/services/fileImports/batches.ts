@@ -33,7 +33,7 @@ export function listBatches() {
     } catch {
       /* ignore */
     }
-    for (const k of ["feeUpdates", "skipsAdded", "skipsRestored", "fixes", "relinked", "deleted"]) delete summary[k];
+    for (const k of ["feeUpdates", "skipsAdded", "skipsRestored", "fixes", "relinked", "deleted", "openingBefore"]) delete summary[k];
     return { id: r.id, kind: r.kind, filename: r.filename, createdAt: r.created_at, transactions: r.tx, trades: r.trades, summary };
   });
 }
@@ -52,6 +52,7 @@ export function undoBatch(id: string) {
     fixes?: { id: number; date: string; amount: number; external_id: string | null }[];
     relinked?: Relinked[];
     deleted?: Record<string, unknown>[];
+    openingBefore?: { accountId: number; value: number } | null;
     from?: string | null;
   } = {};
   try {
@@ -81,6 +82,7 @@ export function undoBatch(id: string) {
     for (const f of s.feeUpdates ?? []) db.prepare("UPDATE trades SET fees = ?, external_id = NULL WHERE id = ?").run(f.prevFees, f.id);
     for (const f of [...(s.fixes ?? [])].reverse()) db.prepare("UPDATE transactions SET date = ?, amount = ?, external_id = ? WHERE id = ?").run(f.date, f.amount, f.external_id, f.id);
     for (const row of s.deleted ?? []) restoreRow(row);
+    if (s.openingBefore) db.prepare("UPDATE accounts SET opening_balance = ? WHERE id = ?").run(s.openingBefore.value, s.openingBefore.accountId);
     for (const a of s.createdAccounts ?? []) {
       const used = db.prepare("SELECT (SELECT COUNT(*) FROM transactions WHERE account_id = ?) + (SELECT COUNT(*) FROM trades WHERE account_id = ?) n").get(a, a) as { n: number };
       if (!used.n) db.prepare("DELETE FROM accounts WHERE id = ?").run(a);

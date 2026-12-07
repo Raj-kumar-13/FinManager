@@ -1,9 +1,9 @@
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
-import { ArrowLeftRight, ArrowRight, ChevronDown, CircleCheck, FileText, TriangleAlert } from "lucide-react";
-import { api } from "@/lib/api";
+import { ArrowRight, ChevronDown, CircleCheck, FileText, TriangleAlert } from "lucide-react";
+import { api, type Account, type Category } from "@/lib/api";
 import type { StatementCommitResult, StatementPreview, StatementPreviewResponse } from "@/lib/importTypes";
-import { useAccounts, useAction } from "@/lib/queries";
+import { useAccounts, useAction, useCategories } from "@/lib/queries";
 import { shortDate } from "@/lib/format";
 import { Badge, Button, Card, CardHeader, Field, Input, Money, Select, cx } from "./ui";
 
@@ -21,6 +21,60 @@ const period = (p: { from: string; to: string }) => `${shortDate(p.from)} – ${
 
 function Check({ on, onChange, label }: { on: boolean; onChange: (v: boolean) => void; label: string }) {
   return <input type="checkbox" checked={on} onChange={(e) => onChange(e.target.checked)} aria-label={label} className="size-4 shrink-0 accent-[var(--color-accent)]" />;
+}
+
+function ChoiceSelect({
+  row,
+  value,
+  onChange,
+  disabled,
+  categories,
+  accounts,
+}: {
+  row: Row;
+  value: string;
+  onChange: (v: string) => void;
+  disabled: boolean;
+  categories: Category[];
+  accounts: Account[];
+}) {
+  // Money out lists spending categories first; money in lists income first (refunds can still go to a spending category).
+  const kinds = row.amount < 0 ? (["expense", "income"] as const) : (["income", "expense"] as const);
+  const transfer = value.startsWith("t:");
+  return (
+    <Select
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      disabled={disabled}
+      aria-label={`Category or transfer for ${row.merchant}`}
+      className={cx("h-8 w-44 text-xs sm:w-52", transfer && "text-accent-fg", value === "c:none" && "text-muted")}
+    >
+      <option value="c:none">Uncategorised</option>
+      {kinds.map((k) => {
+        const list = categories.filter((c) => c.kind === k);
+        const tops = list.filter((c) => c.parent_id == null || !list.some((x) => x.id === c.parent_id));
+        return (
+          <optgroup key={k} label={k === "expense" ? "Spending" : "Income"}>
+            {tops.flatMap((t) => [t, ...list.filter((c) => c.parent_id === t.id)]).map((c) => (
+              <option key={c.id} value={`c:${c.id}`}>
+                {c.parent_id != null && tops.every((t) => t.id !== c.id) ? `\u00a0\u00a0↳ ${c.name}` : c.name}
+              </option>
+            ))}
+          </optgroup>
+        );
+      })}
+      <optgroup label={row.amount < 0 ? "Transfer to" : "Transfer from"}>
+        {accounts.map((a) => (
+          <option key={a.id} value={`t:${a.id}`}>
+            ↔ {a.institution ? `${a.institution} · ` : ""}
+            {a.name}
+            {row.transfer?.accountId === a.id ? " (matched)" : ""}
+          </option>
+        ))}
+        <option value="t:outside">↔ An account not in FinManager</option>
+      </optgroup>
+    </Select>
+  );
 }
 
 function Group({ title, subtitle, count, children, defaultOpen = true, tone }: { title: string; subtitle: string; count: number; children: React.ReactNode; defaultOpen?: boolean; tone?: "warn" | "pos" }) {
@@ -45,9 +99,20 @@ function Group({ title, subtitle, count, children, defaultOpen = true, tone }: {
   );
 }
 
+type Row = StatementPreview["rows"][number];
+/** What a new row becomes: "c:<id>" / "c:none" = spending or income in that category, "t:<id>" / "t:outside" = transfer with that account. */
+const defaultChoice = (r: Row) => (r.transfer ? `t:${r.transfer.accountId ?? "outside"}` : r.categoryId ? `c:${r.categoryId}` : "c:none");
+const toChoice = (v: string) => {
+  const [k, x] = v.split(":");
+  return k === "t" ? { transfer: x === "outside" ? ("outside" as const) : Number(x) } : { categoryId: x === "none" ? null : Number(x) };
+};
+
 /** Review of a bank / card statement against the ledger: add what's missing, correct what differs, drop what isn't real. */
 export function StatementReconcile({ file, initial, onDone }: { file: File; initial: StatementPreview; onDone: () => void }) {
-  const accounts = (useAccounts().data ?? []).filter((a) => !a.archived && (initial.format === "uob-card" ? a.type === "credit_card" : ["checking", "savings", "cash"].includes(a.type)));
+  const allAccounts = (useAccounts().data ?? []).filter((a) => !a.archived);
+  const accounts = allAccounts.filter((a) => (initial.format === "uob-card" ? a.type === "credit_card" : ["checking", "savings", "cash"].includes(a.type)));
+  const categories = useCategories().data ?? [];
+  const [choice, setChoice] = useState<Record<string, string>>({});
   const [p, setP] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [include, setInclude] = useState<Record<string, boolean>>({}); // new / previously left-out rows
@@ -55,6 +120,7 @@ export function StatementReconcile({ file, initial, onDone }: { file: File; init
   const [remove, setRemove] = useState<Record<number, boolean>>({}); // ledger rows not on the statement
   const [names, setNames] = useState<Record<string, string>>({});
   const [showMatched, setShowMatched] = useState(false);
+  const [setOpening, setSetOpening] = useState(true);
 
   const reload = async (fields: { accountId?: string; section?: string }) => {
     setBusy(true);
@@ -65,6 +131,7 @@ export function StatementReconcile({ file, initial, onDone }: { file: File; init
         setInclude({});
         setApply({});
         setRemove({});
+        setChoice({});
       }
     } catch (e) {
       toast.error((e as Error).message);
@@ -80,7 +147,7 @@ export function StatementReconcile({ file, initial, onDone }: { file: File; init
   const isApplied = (r: (typeof fixes)[number]) => apply[r.id] ?? true;
 
   const totals = useMemo(() => {
-    let after = p.ledgerBalance ?? 0,
+    let after = (p.ledgerBalance ?? 0) + (p.openingFix && setOpening ? p.openingFix.to - p.openingFix.from : 0),
       pending = 0;
     for (const r of added) if (isIn(r)) after += r.effect;
     for (const r of fixes) if (isApplied(r)) after += r.effect;
@@ -90,7 +157,7 @@ export function StatementReconcile({ file, initial, onDone }: { file: File; init
     }
     return { after, pending, counts: { add: added.filter(isIn).length, fix: fixes.filter(isApplied).length, remove: p.missing.filter((m) => remove[m.id]).length } };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [p, include, apply, remove]);
+  }, [p, include, apply, remove, setOpening]);
 
   const commit = useAction(
     () =>
@@ -102,7 +169,9 @@ export function StatementReconcile({ file, initial, onDone }: { file: File; init
           restore: added.filter((r) => r.status === "skipped" && isIn(r)).map((r) => r.id),
           keep: fixes.filter((r) => !isApplied(r)).map((r) => r.id),
           remove: p.missing.filter((m) => remove[m.id]).map((m) => m.id),
+          setOpening: !!p.openingFix && setOpening,
           merchants: Object.fromEntries(Object.entries(names).filter(([id, v]) => v.trim() && v !== added.find((r) => r.id === id)?.merchant)),
+          choices: Object.fromEntries(added.filter((r) => isIn(r) && choice[r.id] && choice[r.id] !== defaultChoice(r)).map((r) => [r.id, toChoice(choice[r.id])])),
         }),
       }),
     {
@@ -116,7 +185,7 @@ export function StatementReconcile({ file, initial, onDone }: { file: File; init
   const balanced = p.statementBalance != null && totals.after === p.statementBalance;
   const balancedLater = !balanced && p.statementBalance != null && totals.pending !== 0 && totals.after - totals.pending === p.statementBalance;
   const failed = p.checks.filter((c) => !c.ok);
-  const nothing = !totals.counts.add && !totals.counts.fix && !totals.counts.remove;
+  const nothing = !totals.counts.add && !totals.counts.fix && !totals.counts.remove && !(p.openingFix && setOpening);
 
   return (
     <div className="space-y-4 md:space-y-5">
@@ -127,7 +196,7 @@ export function StatementReconcile({ file, initial, onDone }: { file: File; init
             <div className="truncate font-semibold">{p.filename}</div>
             <div className="text-xs text-subtle">
               {p.institution} {FORMAT_LABEL[p.format]} · {period(p.period)}
-              {sectionLabel && ` · ${sectionLabel} ••${p.section}`}
+              {sectionLabel && ` · ${sectionLabel}`}
             </div>
           </div>
           <Button variant="ghost" size="sm" className="ml-auto" onClick={onDone}>
@@ -151,7 +220,7 @@ export function StatementReconcile({ file, initial, onDone }: { file: File; init
               <Select value={p.section} disabled={busy} onChange={(e) => reload({ section: e.target.value })}>
                 {p.sections.map((s) => (
                   <option key={s.key} value={s.key}>
-                    {s.label} ••{s.key} · {s.rows} rows
+                    {s.label} · {s.rows} rows
                   </option>
                 ))}
               </Select>
@@ -201,6 +270,18 @@ export function StatementReconcile({ file, initial, onDone }: { file: File; init
             </div>
           </div>
         )}
+        {p.accountId && p.openingFix && (
+          <label className="mt-3 flex cursor-pointer items-start gap-2.5 rounded-xl border border-border bg-surface-2 px-3 py-2.5 text-sm">
+            <Check on={setOpening} onChange={setSetOpening} label="Set starting balance from the statement" />
+            <span>
+              Start {accounts.find((a) => a.id === p.accountId)?.name ?? "this account"} at <Money cents={p.openingFix.to} className="font-medium" />, the statement's{" "}
+              {p.format === "uob-card" ? "previous balance" : "balance brought forward"}
+              <span className="block text-xs text-muted">
+                Nothing earlier is in FinManager for this account, so its balance would otherwise start from <Money cents={p.openingFix.from} />.
+              </span>
+            </span>
+          </label>
+        )}
       </Card>
 
       {!p.accountId ? (
@@ -214,20 +295,15 @@ export function StatementReconcile({ file, initial, onDone }: { file: File; init
                 <span className="num w-14 shrink-0 text-xs text-muted">{shortDate(r.date)}</span>
                 <div className="min-w-0 flex-1 basis-48">
                   <Input value={names[r.id] ?? r.merchant} onChange={(e) => setNames({ ...names, [r.id]: e.target.value })} className="h-8 text-xs" aria-label="Description" disabled={!isIn(r)} data-private />
-                  <div className="mt-0.5 truncate text-[11px] text-subtle" title={r.description} data-private>
-                    {r.description}
-                  </div>
+                  {r.description !== r.merchant && (
+                    <div className="mt-0.5 truncate text-[11px] text-subtle" title={r.description} data-private>
+                      {r.description}
+                    </div>
+                  )}
                 </div>
                 <span className="flex shrink-0 items-center gap-1.5">
                   {r.status === "skipped" && <Badge title="You left this row out in an earlier import">left out before</Badge>}
-                  {r.transfer ? (
-                    <Badge tone="accent" title={r.transfer.accountName ? `Pairs with “${r.transfer.merchant}” on ${r.transfer.accountName}` : "Recorded as a transfer (not spending or income)"}>
-                      <ArrowLeftRight className="mr-1 inline size-3" />
-                      {r.transfer.accountName ?? "transfer"}
-                    </Badge>
-                  ) : (
-                    r.category && <Badge>{r.category}</Badge>
-                  )}
+                  <ChoiceSelect row={r} value={choice[r.id] ?? defaultChoice(r)} onChange={(v) => setChoice({ ...choice, [r.id]: v })} disabled={!isIn(r)} categories={categories} accounts={allAccounts.filter((a) => a.id !== p.accountId)} />
                 </span>
                 <Money cents={r.amount} tone="auto" className="w-24 shrink-0 text-right" />
               </li>
@@ -321,7 +397,9 @@ export function StatementReconcile({ file, initial, onDone }: { file: File; init
             <Button variant="primary" size="lg" disabled={busy} loading={commit.isPending} onClick={() => commit.mutateAsync(undefined).then(onDone, () => {})}>
               {nothing
                 ? "Mark statement as checked"
-                : [totals.counts.add && `Add ${totals.counts.add}`, totals.counts.fix && `correct ${totals.counts.fix}`, totals.counts.remove && `delete ${totals.counts.remove}`].filter(Boolean).join(" · ")}
+                : [totals.counts.add && `Add ${totals.counts.add}`, totals.counts.fix && `correct ${totals.counts.fix}`, totals.counts.remove && `delete ${totals.counts.remove}`, !!p.openingFix && setOpening && "set starting balance"]
+                    .filter(Boolean)
+                    .join(" · ")}
             </Button>
           </div>
         </>

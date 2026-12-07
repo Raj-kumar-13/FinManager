@@ -111,7 +111,11 @@ const decisions = z.object({
   restore: z.array(z.string().max(64)).max(20_000).default([]),
   keep: z.array(z.string().max(64)).max(20_000).default([]),
   remove: z.array(z.number().int().positive()).max(20_000).default([]),
+  setOpening: z.boolean().default(false),
   merchants: z.record(z.string().max(64), z.string().max(200)).default({}),
+  choices: z
+    .record(z.string().max(64), z.union([z.object({ categoryId: z.number().int().positive().nullable() }), z.object({ transfer: z.union([z.number().int().positive(), z.literal("outside")]) })]))
+    .default({}),
 });
 
 fileImports.post("/import/statement/preview", async (c) => {

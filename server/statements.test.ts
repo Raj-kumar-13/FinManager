@@ -225,6 +225,47 @@ describe("statement reconcile", () => {
     expect(previewStatement(stmt, "jan.pdf", { accountId: cardId }).rows.find((x) => x.id === grocerId)!.status).toBe("new");
   });
 
+  it("uses your category / transfer choice per row, and saves no statement noise as notes", () => {
+    const cardId = account("Choice Card", "UOB", "credit_card", -20000);
+    const bankId = account("Choice Bank", "OCBC", "checking");
+    const cat = Number(db.prepare("INSERT INTO categories(name, kind) VALUES ('Books test', 'expense')").run().lastInsertRowid);
+    const stmt = parseUobCard(card())!;
+    const p = previewStatement(stmt, "jan.pdf", { accountId: cardId });
+    const id = (m: string) => p.rows.find((x) => x.merchant === m)!.id;
+    const payment = id("PAYMT THRU E-BANK/HOMEB/CYBERB (EP55)");
+    const r = commitStatement(stmt, "jan.pdf", {
+      accountId: cardId,
+      section: "4444",
+      skip: [],
+      restore: [],
+      keep: [],
+      remove: [],
+      merchants: {},
+      choices: { [id("BOOKSHOP")]: { categoryId: cat }, [payment]: { transfer: bankId }, [id("GROCER")]: { categoryId: null } },
+    });
+    const row = (ext: string) => db.prepare("SELECT * FROM transactions WHERE external_id = ?").get(ext) as { category_id: number | null; kind: string; transfer_id: string | null; note: string };
+    expect(row(id("BOOKSHOP"))).toMatchObject({ category_id: cat, kind: "expense", note: "" });
+    expect(row(id("GROCER"))).toMatchObject({ category_id: null, kind: "expense" });
+    // No bank row to pair with → the other leg is created on the chosen account.
+    const leg = db.prepare("SELECT * FROM transactions WHERE account_id = ? AND transfer_id = ?").get(bankId, row(payment).transfer_id) as { amount: number; kind: string };
+    expect(leg).toMatchObject({ amount: -20000, kind: "transfer" });
+    undoBatch(r.batchId);
+    expect(db.prepare("SELECT COUNT(*) n FROM transactions WHERE account_id IN (?, ?)").get(cardId, bankId)).toEqual({ n: 0 });
+  });
+
+  it("offers the statement's opening balance as a fresh account's starting balance, and undo puts it back", () => {
+    const cardId = account("Fresh Card", "UOB", "credit_card", 0);
+    const stmt = parseUobCard(card())!;
+    const p = previewStatement(stmt, "jan.pdf", { accountId: cardId });
+    expect(p.openingFix).toEqual({ from: 0, to: -20000 });
+    const r = commitStatement(stmt, "jan.pdf", { accountId: cardId, section: "4444", skip: [], restore: [], keep: [], remove: [], merchants: {}, setOpening: true });
+    const again = previewStatement(stmt, "jan.pdf", { accountId: cardId });
+    expect(again.openingFix).toBeNull();
+    expect(again.ledgerBalance).toBe(again.statementBalance);
+    undoBatch(r.batchId);
+    expect(db.prepare("SELECT opening_balance b FROM accounts WHERE id = ?").get(cardId)).toEqual({ b: 0 });
+  });
+
   it("rejects an account in another currency", () => {
     const usd = Number(db.prepare("INSERT INTO accounts(name, type, currency) VALUES ('USD card', 'credit_card', 'USD')").run().lastInsertRowid);
     expect(() => previewStatement(parseUobCard(card())!, "jan.pdf", { accountId: usd })).toThrow(/SGD/);

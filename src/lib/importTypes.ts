@@ -131,14 +131,15 @@ export interface StatementRowPreview {
   postDate: string | null;
   description: string;
   merchant: string;
-  note: string;
   amount: number;
   /** new = missing from FinManager · matched = already there · fix = there with another date/amount · skipped = left out in an earlier import */
   status: StatementStatus;
   match: { id: number; date: string; amount: number; merchant: string } | null;
   fix: { date?: string; amount?: number } | null;
-  /** Added as a transfer: paired with a row on `accountName`, or one-sided (null) for a card payment from an untracked bank. */
-  transfer: { accountName: string | null; merchant: string } | null;
+  /** Suggested transfer: paired with a row on `accountId`, or one-sided (null) for a card payment from an untracked bank. */
+  transfer: { accountId: number | null; accountName: string | null; merchant: string } | null;
+  /** Suggested category (learned from your past choices). */
+  categoryId: number | null;
   category: string | null;
   /** Change to the balance on the statement date when this row is applied. */
   effect: number;
@@ -166,6 +167,8 @@ export interface StatementPreview {
   checks: StatementCheck[];
   statementBalance: number | null;
   ledgerBalance: number | null;
+  /** The account has no history before this statement and starts at another balance than the statement's opening one. */
+  openingFix: { from: number; to: number } | null;
   rows: StatementRowPreview[];
   missing: StatementMissing[];
 }

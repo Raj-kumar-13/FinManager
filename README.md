@@ -250,15 +250,19 @@ unless you tick *count as income*.
   exactly. The rows are checked against the totals printed on the statement, so
   you'll see a warning if the layout ever changes.
 - Each statement row is compared with the account's ledger:
-  - **Missing**: added, with a guessed category. Card payments and bill payments
-    pair with the matching row on your other account as a transfer.
+  - **Missing**: added. Each row has one picker for its **category**, or to make it a
+    **transfer** with another account (or one FinManager doesn't track). Card and
+    bill payments come pre-set as transfers, paired with the matching row on your
+    other account; if that account has no such row yet, it's created there. Only
+    a clean name is saved, not the bank's reference codes.
   - **Different**: same transaction with another date or amount (an email alert
     in another currency, a typo). Corrected to the statement's values.
   - **Not on the statement**: ledger rows in that period the bank doesn't have,
     such as a duplicate. Listed only; they're deleted only if you tick them.
     Card charges from the last few days usually post on the next statement.
 - The preview shows the statement balance against FinManager's, before and after
-  your changes. Re-importing the same statement is safe, and undo (Recent imports)
+  your changes. For an account with no earlier history, it offers to take the
+  starting balance from the statement's previous balance / balance brought forward. Re-importing the same statement is safe, and undo (Recent imports)
   restores everything it added, corrected or deleted.
 - Other banks' PDFs fall back to the local AI reader and land in the review queue.
 
