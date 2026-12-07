@@ -39,7 +39,8 @@ export function historyStart() {
 
 export function replayHistory(days: string[], priceAt: PriceAt, fxAt: FxAt) {
   if (!days.length) return;
-  const accounts = db.prepare("SELECT id, type, currency, opening_balance, date(created_at) created FROM accounts").all() as Acct[];
+  // Archived accounts are left out of net worth everywhere (balance sheet, live snapshots), so here too.
+  const accounts = db.prepare("SELECT id, type, currency, opening_balance, date(created_at) created FROM accounts WHERE archived = 0").all() as Acct[];
   const txs = db.prepare("SELECT date, account_id, amount, kind FROM transactions WHERE date >= ? ORDER BY date").all(days[0]) as {
     date: string;
     account_id: number;
@@ -219,14 +220,13 @@ async function doRebuild(): Promise<RebuildResult> {
     (cur, i) => (cur === config.baseCurrency ? 1 : (fxArr.get(cur)?.[i] ?? current[cur] ?? 1)),
   );
   setSetting("historyRebuiltAt", new Date().toISOString());
-  setSetting("historyVersion", 3);
   return { days: days.length, symbols: secs.length, failed };
 }
 
 /** Past-dated changes (backdated trades, imports, T-bills) alter history — rebuild it in the background. */
 let rebuildTimer: NodeJS.Timeout | null = null;
 export function scheduleRebuild(date: string) {
-  if (date >= new Date().toISOString().slice(0, 10)) return;
+  if (date >= localDate(new Date())) return;
   if (rebuildTimer) clearTimeout(rebuildTimer);
   rebuildTimer = setTimeout(() => rebuildHistoryFromMarket().catch((e) => console.warn("[history]", (e as Error).message)), 3000);
 }

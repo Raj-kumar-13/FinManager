@@ -1,11 +1,9 @@
 import { CalendarClock, CircleAlert, CircleCheck, CreditCard, Pencil } from "lucide-react";
 import type { CardSummary } from "@/lib/api";
 import { useUI } from "@/lib/store";
-import { money, pct, shortDate } from "@/lib/format";
+import { money, ordinal, pct, shortDate } from "@/lib/format";
 import { Badge, Button, Card, Money, cx } from "./ui";
 import { CashbackRow } from "./CashbackPanel";
-
-const ordinal = (n: number) => `${n}${n % 10 === 1 && n !== 11 ? "st" : n % 10 === 2 && n !== 12 ? "nd" : n % 10 === 3 && n !== 13 ? "rd" : "th"}`;
 
 export function dueText(c: Extract<CardSummary, { configured: true }>) {
   const s = c.lastStatement;
@@ -43,7 +41,7 @@ export function CreditCardTile({ c, onEdit, action, onOpen }: { c: CardSummary; 
         <div className="truncate text-sm font-semibold">{c.name}</div>
         <div className="truncate text-xs text-subtle">
           {c.institution ? `${c.institution} · ` : ""}
-          {c.configured ? `Statement ${ordinal(c.statementDay)} · due ${ordinal(c.dueDay)}` : "Billing cycle not set"}
+          {c.configured ? `Cycle starts ${ordinal(c.statementDay)} · due ${ordinal(c.dueDay)}` : "Billing cycle not set"}
         </div>
       </button>
       {action ?? (
@@ -59,7 +57,7 @@ export function CreditCardTile({ c, onEdit, action, onOpen }: { c: CardSummary; 
       <Card onClick={cardProps.onClick} className={cx("flex flex-col p-4", cardProps.className)}>
         {head}
         <OpenArea onOpen={onOpen} label={openLabel} className="mt-4">
-          <Money cents={c.owed} className={cx("text-xl font-semibold", c.owed > 0 && "text-neg-fg")} />
+          <Money cents={c.owed} currency={c.currency} className={cx("text-xl font-semibold", c.owed > 0 && "text-neg-fg")} />
           <div className="text-[11px] text-subtle">currently owed</div>
         </OpenArea>
         <Button size="sm" variant="secondary" className="mt-4 self-start" onClick={onEdit}>
@@ -80,7 +78,7 @@ export function CreditCardTile({ c, onEdit, action, onOpen }: { c: CardSummary; 
       <OpenArea onOpen={onOpen} label={openLabel} className="mt-4 grid grid-cols-2 gap-3">
         <div>
           <div className="text-[11px] font-medium text-subtle">Statement balance</div>
-          <Money cents={s.status === "due" || s.status === "overdue" ? s.due : s.balance} className="mt-0.5 block text-xl font-semibold tracking-tight" />
+          <Money cents={s.status === "due" || s.status === "overdue" ? s.due : s.balance} currency={c.currency} className="mt-0.5 block text-xl font-semibold tracking-tight" />
           <Badge tone={tone} className="mt-1">
             {s.status === "paid" || s.status === "nothing" ? <CircleCheck className="size-3" /> : s.status === "overdue" ? <CircleAlert className="size-3" /> : <CalendarClock className="size-3" />}
             {dueText(c)}
@@ -88,7 +86,7 @@ export function CreditCardTile({ c, onEdit, action, onOpen }: { c: CardSummary; 
         </div>
         <div>
           <div className="text-[11px] font-medium text-subtle">This cycle so far</div>
-          <Money cents={cyc.spent} className="mt-0.5 block text-xl font-semibold tracking-tight" />
+          <Money cents={cyc.spent} currency={c.currency} className="mt-0.5 block text-xl font-semibold tracking-tight" />
           <div className="mt-1 text-[11px] text-subtle">
             {shortDate(cyc.from)} → {shortDate(cyc.closes)} · closes in {cyc.daysLeft}d
           </div>
@@ -102,7 +100,7 @@ export function CreditCardTile({ c, onEdit, action, onOpen }: { c: CardSummary; 
             <div key={h.closes} className="group relative flex h-full flex-1 flex-col justify-end">
               <div className={cx("w-full rounded-t-[3px]", h.open ? "bg-accent/35" : "bg-accent/80")} style={{ height: `${Math.max(3, (h.spent / max) * 100)}%` }} />
               <div className="pointer-events-none absolute bottom-full left-1/2 z-10 mb-1 hidden -translate-x-1/2 rounded-md border border-border bg-surface px-2 py-1 text-[11px] whitespace-nowrap shadow-lg group-hover:block">
-                {h.open ? "Open cycle" : `Statement ${shortDate(h.closes)}`}: <b data-private>{money(h.spent)}</b>
+                {h.open ? "Open cycle" : `Statement ${shortDate(h.closes)}`}: <b data-private>{money(h.spent, { currency: c.currency })}</b>
               </div>
             </div>
           ))}
@@ -118,7 +116,7 @@ export function CreditCardTile({ c, onEdit, action, onOpen }: { c: CardSummary; 
         <div className="mt-3">
           <div className="flex justify-between text-[11px] text-subtle">
             <span>
-              <span data-private>{money(c.owed, { decimals: 0 })}</span> of <span data-private>{money(c.creditLimit, { decimals: 0 })}</span> limit
+              <span data-private>{money(c.owed, { decimals: 0, currency: c.currency })}</span> of <span data-private>{money(c.creditLimit, { decimals: 0, currency: c.currency })}</span> limit
             </span>
             <span className="num">{pct(c.utilization)}</span>
           </div>
@@ -136,7 +134,7 @@ export function CreditCardTile({ c, onEdit, action, onOpen }: { c: CardSummary; 
         </span>
         {(s.status === "due" || s.status === "overdue") && (
           <Button size="sm" variant="primary" onClick={() => openQuickAdd({ tab: "transfer", toAccountId: c.id, amount: s.due, note: `${c.name} payment` })}>
-            Pay {money(s.due, { decimals: 0 })}
+            Pay {money(s.due, { decimals: 0, currency: c.currency })}
           </Button>
         )}
       </div>

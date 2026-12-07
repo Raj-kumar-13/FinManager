@@ -97,6 +97,8 @@ export default function Dashboard() {
               prev={cf.prev.invested}
               max={maxFlow}
               color="bg-[var(--s2)]"
+              // In vs out of investments isn't a % change — skip the badge when the direction flipped.
+              noDelta={cf.invested * cf.prev.invested < 0}
             />
             <FlowBar
               label={cf.kept >= 0 ? "Savings" : "Drawn from savings"}

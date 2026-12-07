@@ -23,9 +23,8 @@ export interface RewardRules {
   tiers: { minMonthly: number; rate: number; cap?: number | null }[];
   /** "extra": bonus rate is added on top of the base; "instead": replaces it. */
   bonusMode: "instead" | "extra";
-  minSpend?: { amount: number; per: "period" | "month" } | null;
+  /** With tiers: minimum purchases per calendar month. */
   minTransactions?: number | null;
-  minSpendGates: "all" | "bonus";
   excludeCategoryIds: number[];
   note: string;
 }

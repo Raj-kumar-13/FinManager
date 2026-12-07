@@ -41,7 +41,7 @@ describe("cashback", () => {
     const flights = cat("cb-Flights", travel);
     const insurance = cat("cb-Insurance");
     const c = card("cb-quarterly");
-    saveRewards(c, rules({ period: "quarter", baseRate: 0.01, bonus: [{ name: "Travel", categoryIds: [travel], merchantKeywords: [], rate: 0.05, capPerPeriod: 1000 }], excludeCategoryIds: [insurance], minSpend: { amount: 50000, per: "month" } }));
+    saveRewards(c, rules({ period: "quarter", tiers: [{ minMonthly: 50000, rate: 0.01 }], bonus: [{ name: "Travel", categoryIds: [travel], merchantKeywords: [], rate: 0.05, capPerPeriod: 1000 }], excludeCategoryIds: [insurance] }));
 
     // Q3: July met, August only reaches the minimum with excluded spend → missed → nothing earned.
     tx(c, "2026-07-03", -20000, flights);
@@ -102,17 +102,6 @@ describe("cashback", () => {
     tx(c, "2026-10-07", -4000, null, "GrabFood"); // merchant, no category → base
     const oct = cashbackFor(c, "2026-11-15").history[0];
     expect(oct.rules[0]).toMatchObject({ spend: 2000, earned: 200 });
-  });
-
-  it("a missed minimum can gate only the bonus rate", () => {
-    const c = card("cb-gate-bonus");
-    saveRewards(c, rules({ period: "month", baseRate: 0.01, minSpendGates: "bonus", minSpend: { amount: 100000, per: "period" }, bonus: [{ name: "All online", categoryIds: [], merchantKeywords: ["online"], rate: 0.05 }] }));
-    tx(c, "2026-10-05", -10000, null, "Online store");
-    tx(c, "2026-10-06", -10000);
-    const oct = cashbackFor(c, "2026-11-15").history[0];
-    expect(oct.minSpend!.met).toBe(false);
-    expect(oct.cashback).toBe(200); // everything falls back to the 1% base rate
-    expect(oct.potential).toBe(600);
   });
 
   it("rejects non-cards and clears rules", () => {

@@ -415,7 +415,11 @@ export function commitMoneyManager(rows: Table, filename: string, mapping: MMMap
     let cn = 0;
     const createCat = (name: string, kind: string, parent: Cat | null) => {
       const group = parent?.group_name ?? (kind === "income" ? "Income" : "Other");
-      const info = db.prepare("INSERT INTO categories(name, group_name, kind, icon, sort, parent_id) VALUES (?, ?, ?, 'circle', ?, ?)").run(name.slice(0, 60), group, kind, sortCat + ++cn, parent?.id ?? null);
+      // A top-level expense category like "Stocks" / "Investments" is investing, not spending.
+      const investing = kind === "expense" && !parent && /invest|stock|shares/i.test(name) ? 1 : 0;
+      const info = db
+        .prepare("INSERT INTO categories(name, group_name, kind, icon, sort, parent_id, investing) VALUES (?, ?, ?, 'circle', ?, ?, ?)")
+        .run(name.slice(0, 60), group, kind, sortCat + ++cn, parent?.id ?? null, investing);
       const c: Cat = { id: Number(info.lastInsertRowid), name: name.slice(0, 60), kind, parent_id: parent?.id ?? null, group_name: group };
       result.createdCategories.push(c.id);
       cats.push(c);

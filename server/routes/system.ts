@@ -18,7 +18,7 @@ import {
   setPassword,
   verifyPassword,
 } from "../auth.js";
-import { balanceSheet, cashflow, computeHoldings, currentMonth, monthBounds, securitiesMap, shiftMonth, spendByCategory } from "../services/ledger.js";
+import { balanceSheet, cashflow, computeHoldings, currentMonth, monthBounds, securitiesMap, shiftMonth, spendByCategory, today } from "../services/ledger.js";
 import { ollamaError, ollamaStatus, ollamaStream, type ChatMessage } from "../services/ollama.js";
 import { isEmpty, rebackfillDemo, seedDefaults, seedDemo } from "../services/seed.js";
 import { takeSnapshot } from "../services/snapshots.js";
@@ -90,15 +90,9 @@ system.get("/ai/status", async (c) => c.json(await ollamaStatus()));
 
 system.get("/settings", async (c) =>
   c.json({
-    baseCurrency: config.baseCurrency,
     autoApprove: getSetting("autoApprove", true),
     autoApproveThreshold: getSetting("autoApproveThreshold", 0.95),
     ollama: await ollamaStatus(),
-    priceRefreshMinutes: config.priceRefreshMinutes,
-    ingestWebhook: !!config.ingestToken,
-    imapConfigured: !!config.imap.host,
-    imapMailbox: config.imap.mailbox,
-    imapUser: config.imap.user,
     dataDir: config.dataDir,
     empty: isEmpty(),
   }),
@@ -125,7 +119,7 @@ system.post("/reset", async (c) => {
   void confirm;
   await db.backup(path.join(config.dataDir, `pre-reset-${Date.now()}.db`));
   db.transaction(() => {
-    for (const t of ["inbox_items", "trades", "transactions", "snapshots", "portfolio_snapshots", "merchant_rules", "parse_rules", "securities", "fx_rates", "accounts", "categories"]) db.prepare(`DELETE FROM ${t}`).run();
+    for (const t of ["inbox_items", "trades", "transactions", "import_batches", "import_skips", "snapshots", "portfolio_snapshots", "merchant_rules", "parse_rules", "securities", "fx_rates", "accounts", "categories"]) db.prepare(`DELETE FROM ${t}`).run();
     db.prepare("DELETE FROM settings WHERE key NOT IN ('passwordHash')").run();
   })();
   seedDefaults();
@@ -139,7 +133,7 @@ system.get("/backup", async (c) => {
   const buf = fs.readFileSync(file);
   fs.unlinkSync(file);
   c.header("Content-Type", "application/octet-stream");
-  c.header("Content-Disposition", `attachment; filename="finmanager-${new Date().toISOString().slice(0, 10)}.db"`);
+  c.header("Content-Disposition", `attachment; filename="finmanager-${today()}.db"`);
   return c.body(buf);
 });
 
@@ -154,7 +148,7 @@ system.get("/export/transactions.csv", (c) => {
   const header = ["date", "account", "currency", "amount", "kind", "category", "merchant", "note", "source"];
   const csv = [header.join(","), ...rows.map((r) => header.map((h) => esc(r[h])).join(","))].join("\n");
   c.header("Content-Type", "text/csv");
-  c.header("Content-Disposition", `attachment; filename="transactions-${new Date().toISOString().slice(0, 10)}.csv"`);
+  c.header("Content-Disposition", `attachment; filename="transactions-${today()}.csv"`);
   return c.body(csv);
 });
 
@@ -163,10 +157,10 @@ function financialContext() {
   const fmt = (cents: number) => `${(cents / 100).toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
   const bs = balanceSheet();
   const month = currentMonth();
-  const lines: string[] = [`Base currency: ${config.baseCurrency}. Today: ${new Date().toISOString().slice(0, 10)}.`];
+  const lines: string[] = [`Base currency: ${config.baseCurrency}. Today: ${today()}.`];
   lines.push(`Net worth ${fmt(bs.netWorth)} (assets ${fmt(bs.assets)}, liabilities ${fmt(bs.liabilities)}). Liquid cash ${fmt(bs.cash)}.`);
   lines.push("Accounts: " + bs.accounts.map((a) => `${a.institution ?? ""} ${a.name} [${a.type}] ${fmt(a.valueBase)}`).join("; "));
-  const cats = new Map((db.prepare("SELECT id, name, budget FROM categories").all() as { id: number; name: string; budget: number }[]).map((k) => [k.id, k]));
+  const cats = new Map((db.prepare("SELECT id, name FROM categories").all() as { id: number; name: string }[]).map((k) => [k.id, k]));
   for (let i = 0; i < 4; i++) {
     const m = shiftMonth(month, -i);
     const { start, end } = monthBounds(m);

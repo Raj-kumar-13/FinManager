@@ -4,30 +4,30 @@ import { createPlacement } from "./placements.js";
 import { bookCpf, saveCpfSettings } from "./cpf.js";
 import { dateRange, replayHistory } from "./history.js";
 import { config } from "../config.js";
-import { localDate, today, toBase, fxRates } from "./ledger.js";
+import { localDate, today, fxRates } from "./ledger.js";
 import { createInboxItem } from "./inbox.js";
 
-export const DEFAULT_CATEGORIES: [group: string, name: string, icon: string, kind: "expense" | "income", budget: number][] = [
-  ["Income", "Salary", "briefcase", "income", 0],
-  ["Income", "Bonus", "award", "income", 0],
-  ["Income", "Interest & Dividends", "percent", "income", 0],
-  ["Income", "Other Income", "plus-circle", "income", 0],
-  ["Fixed Bills", "Rent / Mortgage", "home", "expense", 2000_00],
-  ["Fixed Bills", "Utilities", "zap", "expense", 150_00],
-  ["Fixed Bills", "Phone & Internet", "wifi", "expense", 80_00],
-  ["Fixed Bills", "Insurance", "shield", "expense", 220_00],
-  ["Fixed Bills", "Subscriptions", "repeat", "expense", 40_00],
-  ["Daily Essentials", "Groceries", "shopping-cart", "expense", 450_00],
-  ["Daily Essentials", "Food & Dining", "utensils", "expense", 500_00],
-  ["Daily Essentials", "Transport", "train", "expense", 180_00],
-  ["Daily Essentials", "Health", "heart-pulse", "expense", 80_00],
-  ["Lifestyle", "Shopping", "shopping-bag", "expense", 250_00],
-  ["Lifestyle", "Entertainment", "clapperboard", "expense", 120_00],
-  ["Lifestyle", "Travel", "plane", "expense", 300_00],
-  ["Lifestyle", "Personal Care", "sparkles", "expense", 60_00],
-  ["Lifestyle", "Gifts & Donations", "gift", "expense", 100_00],
-  ["Other", "Fees & Charges", "receipt", "expense", 0],
-  ["Other", "Miscellaneous", "circle", "expense", 100_00],
+export const DEFAULT_CATEGORIES: [group: string, name: string, icon: string, kind: "expense" | "income"][] = [
+  ["Income", "Salary", "briefcase", "income"],
+  ["Income", "Bonus", "award", "income"],
+  ["Income", "Interest & Dividends", "percent", "income"],
+  ["Income", "Other Income", "plus-circle", "income"],
+  ["Fixed Bills", "Rent / Mortgage", "home", "expense"],
+  ["Fixed Bills", "Utilities", "zap", "expense"],
+  ["Fixed Bills", "Phone & Internet", "wifi", "expense"],
+  ["Fixed Bills", "Insurance", "shield", "expense"],
+  ["Fixed Bills", "Subscriptions", "repeat", "expense"],
+  ["Daily Essentials", "Groceries", "shopping-cart", "expense"],
+  ["Daily Essentials", "Food & Dining", "utensils", "expense"],
+  ["Daily Essentials", "Transport", "train", "expense"],
+  ["Daily Essentials", "Health", "heart-pulse", "expense"],
+  ["Lifestyle", "Shopping", "shopping-bag", "expense"],
+  ["Lifestyle", "Entertainment", "clapperboard", "expense"],
+  ["Lifestyle", "Travel", "plane", "expense"],
+  ["Lifestyle", "Personal Care", "sparkles", "expense"],
+  ["Lifestyle", "Gifts & Donations", "gift", "expense"],
+  ["Other", "Fees & Charges", "receipt", "expense"],
+  ["Other", "Miscellaneous", "circle", "expense"],
 ];
 
 /**
@@ -61,8 +61,8 @@ export const STARTER_RULES = [
 export function seedDefaults() {
   const hasCats = db.prepare("SELECT COUNT(*) n FROM categories").get() as { n: number };
   if (!hasCats.n) {
-    const ins = db.prepare("INSERT INTO categories(group_name, name, icon, kind, budget, sort) VALUES (?, ?, ?, ?, ?, ?)");
-    DEFAULT_CATEGORIES.forEach(([g, n, i, k, b], idx) => ins.run(g, n, i, k, b, idx));
+    const ins = db.prepare("INSERT INTO categories(group_name, name, icon, kind, sort) VALUES (?, ?, ?, ?, ?)");
+    DEFAULT_CATEGORIES.forEach(([g, n, i, k], idx) => ins.run(g, n, i, k, idx));
   }
   const hasRules = db.prepare("SELECT COUNT(*) n FROM parse_rules").get() as { n: number };
   if (!hasRules.n) {
@@ -252,7 +252,6 @@ export function seedDemo() {
     // Back-fill daily snapshots so the trajectory charts have history.
     backfillSnapshots(start, rand);
     setSetting("demo", true);
-    setSetting("historyVersion", 2);
 
     // A few unreviewed bank alerts for the Action Inbox.
     const rules = db.prepare("SELECT id FROM parse_rules WHERE name LIKE 'DBS%'").get() as { id: number } | undefined;

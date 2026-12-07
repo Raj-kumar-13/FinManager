@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { db } from "../db.js";
-import { approveInboxItem, dismissInboxItem, HttpError, ingestEmail, undoInboxItem } from "../services/inbox.js";
+import { approveInboxItem, dismissInboxItem, HttpError, undoInboxItem } from "../services/inbox.js";
 import { applyRule, matchingRules, parseEmail } from "../services/parser.js";
 import { imapStatus, pollImap } from "../services/imap.js";
 import { importCsv, importStatementPdf } from "../services/imports.js";
@@ -127,18 +127,13 @@ inbox.post("/rules/test", async (c) => {
 });
 
 // ── Ingestion ─────────────────────────────────────────────────────────────
+/** Body of POST /api/ingest/email (handled in index.ts so it accepts the ingest token as well as a session). */
 export const emailSchema = z.object({
   messageId: z.string().max(300).optional(),
   from: z.string().max(300).default(""),
   subject: z.string().max(500).default(""),
   text: z.string().min(1).max(50000),
   date: z.string().optional(),
-});
-
-inbox.post("/ingest/email", async (c) => {
-  const e = await body(c, emailSchema);
-  const r = await ingestEmail(e);
-  return c.json(r, r.id ? 201 : 200);
 });
 
 inbox.post("/import/:kind", async (c) => {

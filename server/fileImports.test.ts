@@ -162,7 +162,6 @@ describe("Money Manager review: edit, remove, subcategories", () => {
     const p = previewMoneyManager(rows(), "rev.xlsx");
     const id = (pred: (r: (typeof p.rows)[number]) => boolean) => p.rows.find(pred)!.id;
     const flight = id((r) => r.subcategory === "Flight"),
-      taxi = id((r) => r.subcategory === "Taxi"),
       transfer = id((r) => r.kind === "transfer"),
       food = id((r) => r.category === "Food");
     const r = commitMoneyManager(rows(), "rev.xlsx", {

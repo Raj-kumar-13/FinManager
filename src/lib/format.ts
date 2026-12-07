@@ -112,3 +112,6 @@ export const ACCOUNT_TYPE_LABEL: Record<string, string> = {
   fixed_income: "T-bills & deposits",
   other: "Other asset",
 };
+
+/** 1 → "1st", 22 → "22nd", 13 → "13th". */
+export const ordinal = (n: number) => `${n}${n % 10 === 1 && n % 100 !== 11 ? "st" : n % 10 === 2 && n % 100 !== 12 ? "nd" : n % 10 === 3 && n % 100 !== 13 ? "rd" : "th"}`;

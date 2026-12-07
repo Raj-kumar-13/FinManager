@@ -69,8 +69,9 @@ export function DeltaBadge({ value, prev, kind = "pct", invert, suffix }: { valu
     d = value - prev;
     label = `${d > 0 ? "+" : d < 0 ? "−" : ""}${Math.abs(d * 100).toFixed(1)} pts`;
   } else {
-    d = prev === 0 ? 0 : (value - prev) / Math.abs(prev);
-    label = pct(d, { sign: true });
+    // Nothing to compare against (0 last time): a % change is meaningless, so say it's new instead of "0%".
+    d = prev === 0 ? Math.sign(value) : (value - prev) / Math.abs(prev);
+    label = prev === 0 ? (value === 0 ? "0%" : "new") : pct(d, { sign: true });
   }
   const good = invert ? d < 0 : d > 0;
   const flat = Math.abs(d) < 0.0005;
@@ -171,6 +172,7 @@ export function Segmented<T extends string>({ value, onChange, options, size = "
 export function Chip({ active, onClick, children, count, tone }: { active?: boolean; onClick?: () => void; children: ReactNode; count?: number; tone?: "warn" }) {
   return (
     <button
+      type="button"
       onClick={onClick}
       aria-pressed={active}
       className={cx(
@@ -181,23 +183,6 @@ export function Chip({ active, onClick, children, count, tone }: { active?: bool
       {children}
       {count != null && count > 0 && <span className={cx("num rounded-full px-1.5 text-[10px]", tone === "warn" ? "bg-warn/20 text-warn-fg" : "bg-surface-3")}>{count}</span>}
     </button>
-  );
-}
-
-// ── Progress (budget) ─────────────────────────────────────────────────────
-export function budgetTone(spent: number, budget: number): "ok" | "warn" | "over" | "none" {
-  if (!budget) return "none";
-  const r = spent / budget;
-  return r >= 1 ? "over" : r >= 0.8 ? "warn" : "ok";
-}
-export function Progress({ value, max, pace, className }: { value: number; max: number; pace?: number; className?: string }) {
-  const tone = budgetTone(value, max);
-  const w = max ? Math.min(100, (value / max) * 100) : 0;
-  return (
-    <div className={cx("relative h-1.5 w-full overflow-hidden rounded-full bg-surface-3", className)} role="progressbar" aria-valuenow={Math.round(w)} aria-valuemin={0} aria-valuemax={100}>
-      <div className={cx("h-full rounded-full transition-[width] duration-500", tone === "over" ? "bg-neg" : tone === "warn" ? "bg-warn" : "bg-pos")} style={{ width: `${w}%` }} />
-      {pace != null && pace > 0 && pace < 1 && <div className="absolute top-0 h-full w-0.5 bg-fg/40" style={{ left: `${pace * 100}%` }} title="Where you'd be at an even pace" />}
-    </div>
   );
 }
 

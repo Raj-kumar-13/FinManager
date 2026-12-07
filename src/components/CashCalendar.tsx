@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type Category, type Transaction } from "@/lib/api";
 import { useTransactions } from "@/lib/queries";
@@ -16,6 +16,7 @@ export function CashCalendar({ month, categories, onEdit, accountId }: { month: 
   const txs = useTransactions({ month, accountId, flow: 1 });
   const today = localToday();
   const [picked, setPicked] = useState<string | null>(null);
+  useEffect(() => setPicked(null), [month, accountId]); // a day from another month would show nothing
   const byDate = useMemo(() => new Map((q.data?.days ?? []).map((d) => [d.date, d])), [q.data]);
   const days = q.data?.days ?? [];
   const maxSpent = Math.max(...days.map((d) => d.spent), 1);

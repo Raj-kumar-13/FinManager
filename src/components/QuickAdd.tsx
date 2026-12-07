@@ -35,7 +35,7 @@ export function QuickAdd() {
           { value: "trade", label: "Trade" },
         ]}
       />
-      {open && (tab === "expense" || tab === "income" ? <TxForm key={tab} kind={tab} onDone={closeQuickAdd} /> : tab === "transfer" ? <TransferForm onDone={closeQuickAdd} /> : <TradeForm onDone={closeQuickAdd} />)}
+      {open && (tab === "expense" || tab === "income" ? <TxForm key={tab} kind={tab} accountId={quickAdd?.accountId} onDone={closeQuickAdd} /> : tab === "transfer" ? <TransferForm onDone={closeQuickAdd} /> : <TradeForm onDone={closeQuickAdd} />)}
     </Modal>
   );
 }
@@ -87,14 +87,14 @@ function defaultAccount(accounts: Account[] | undefined, kind: "expense" | "inco
   return (usable.find((a) => a.id === last) ?? usable.find((a) => (kind === "expense" ? a.type === "credit_card" || a.type === "checking" : a.type === "checking")) ?? usable[0])?.id;
 }
 
-function TxForm({ kind, onDone }: { kind: "expense" | "income"; onDone: () => void }) {
+function TxForm({ kind, onDone, accountId: presetAccount }: { kind: "expense" | "income"; onDone: () => void; accountId?: number }) {
   const accounts = useAccounts().data;
   const allCategories = useCategories().data;
   const [amount, setAmount] = useState("");
   const [merchant, setMerchant] = useState("");
   const [categoryId, setCategoryId] = useState<number | null>(null);
   const [touchedCategory, setTouchedCategory] = useState(false);
-  const [accountId, setAccountId] = useState<number | undefined>();
+  const [accountId, setAccountId] = useState<number | undefined>(presetAccount);
   const [date, setDate] = useState(localToday());
   const [note, setNote] = useState("");
   const [showSuggest, setShowSuggest] = useState(false);
@@ -257,6 +257,10 @@ function TransferForm({ onDone }: { onDone: () => void }) {
   const preset = useUI().quickAdd ?? {};
   const [from, setFrom] = useState<number | undefined>(preset.accountId ?? accounts.find((a) => a.type === "checking" && a.id !== preset.toAccountId)?.id);
   const [to, setTo] = useState<number | undefined>(preset.toAccountId);
+  // Accounts may still be loading when the dialog opens.
+  useEffect(() => {
+    if (from === undefined && accounts.length) setFrom(accounts.find((a) => a.type === "checking" && a.id !== preset.toAccountId)?.id);
+  }, [accounts, from, preset.toAccountId]);
   const [amount, setAmount] = useState(preset.amount ? (preset.amount / 100).toFixed(2) : "");
   const [toAmount, setToAmount] = useState("");
   const [date, setDate] = useState(localToday());

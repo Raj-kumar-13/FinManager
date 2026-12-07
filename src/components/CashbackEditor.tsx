@@ -39,10 +39,10 @@ const emptyTier = (): TierDraft => ({ min: "", rate: "", cap: "" });
 const emptyBonus = (): BonusDraft => ({ name: "", cats: [], kws: [], rate: "", cap: "" });
 
 function toDraft(r: RewardRules | null): Draft {
-  // Older rules (flat base rate + minimum spend) become a single tier.
+  // A flat base rate is edited as a single tier with no minimum.
   const tiers: TierDraft[] = r?.tiers?.length
     ? r.tiers.map((t) => ({ min: centsStr(t.minMonthly), rate: pctStr(t.rate), cap: centsStr(t.cap) }))
-    : [{ min: centsStr(r?.minSpend?.amount), rate: pctStr(r?.baseRate), cap: "" }];
+    : [{ min: "", rate: pctStr(r?.baseRate), cap: "" }];
   return {
     period: r?.period ?? "month",
     quarterStart: r?.quarterStartMonth ?? 1,
@@ -114,8 +114,6 @@ function fromDraft(d: Draft): RewardRules {
     baseRate: flat ? (tiers[0]?.rate ?? 0) : 0,
     tiers: flat ? [] : tiers,
     minTransactions: minTx,
-    minSpend: null,
-    minSpendGates: "all",
     bonusMode: d.bonusMode,
     capPerPeriod: parseCents(d.cap, "Overall cap"),
     excludeCategoryIds: d.exclude,

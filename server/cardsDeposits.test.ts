@@ -128,7 +128,7 @@ describe("T-bills & deposits", () => {
     expect(v.netDeposits).toBe(0);
     expect(v.accrued).toBe(0);
     const p = listPlacements().find((x) => x.id === id)!;
-    expect(p.trackingOnly).toBe(true);
+    expect(p.tracking_only).toBe(1);
     expect(p.interest).toBe(200_000);
     maturePlacement(id, { date: "2026-06-01", amount: 1_050_000 });
     expect(db.prepare("SELECT COUNT(*) n FROM transactions WHERE external_id LIKE ?").get(`placement:${id}:%`)).toEqual({ n: 0 });

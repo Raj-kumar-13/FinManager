@@ -16,6 +16,7 @@ import {
   isMonth,
   learnMerchant,
   LIQUID_TYPES,
+  localDate,
   monthBounds,
   securitiesMap,
   shiftMonth,
@@ -75,7 +76,7 @@ function snapshotTotalsAt(date: string) {
 function daysAgo(n: number) {
   const d = new Date();
   d.setDate(d.getDate() - n);
-  return d.toISOString().slice(0, 10);
+  return localDate(d);
 }
 
 // ── Dashboard ─────────────────────────────────────────────────────────────
@@ -371,7 +372,7 @@ core.get("/transactions", (c) => {
     where.push("t.source = @source");
     params.source = q.source;
   }
-  // Cash-flow ledger hides investing (broker / T-bill accounts, deposits into them, investing categories)
+  // flow=1 hides investing (brokerage accounts, transfers into them, investing categories)
   // unless asked for; looking at a single account always shows everything on it.
   if (q.investing === "1") where.push(INVEST_ROW);
   else if (q.flow === "1" && !q.accountId) where.push(`NOT ${INVEST_ROW}`);
@@ -382,9 +383,12 @@ core.get("/transactions", (c) => {
         WHERE o.transfer_id = t.transfer_id AND o.id != t.id LIMIT 1) END counter_account
     FROM transactions t JOIN accounts a ON a.id = t.account_id LEFT JOIN categories k ON k.id = t.category_id
     LEFT JOIN categories kp ON kp.id = k.parent_id
-    ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY t.date DESC, t.id DESC LIMIT ${Math.min(Number(q.limit) || 500, 2000)}`;
+    ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY t.date DESC, t.id DESC LIMIT ${Math.min(Math.max(Math.trunc(Number(q.limit)) || 500, 1), 2000)}`;
   return c.json(db.prepare(sql).all(params));
 });
+
+const categoryName = (id: number | null | undefined) =>
+  id ? ((db.prepare("SELECT name FROM categories WHERE id = ?").get(id) as { name: string } | undefined)?.name ?? "") : "";
 
 const txSchema = z.object({
   date: zDate,
@@ -420,7 +424,8 @@ core.post("/transactions", async (c) => {
     return c.json({ ids }, 201);
   }
   const amount = t.kind === "expense" ? -t.amount : t.amount;
-  const info = ins.run(t.date, t.accountId, amount, t.categoryId ?? null, t.merchant, t.note, t.kind, null);
+  // No description typed → use the category's name, so the ledger reads "Groceries" rather than a blank row.
+  const info = ins.run(t.date, t.accountId, amount, t.categoryId ?? null, t.merchant || categoryName(t.categoryId), t.note, t.kind, null);
   if (t.categoryId && t.merchant) learnMerchant(t.merchant, t.categoryId);
   return c.json({ ids: [Number(info.lastInsertRowid)] }, 201);
 });
@@ -438,15 +443,21 @@ core.patch("/transactions/:id", async (c) => {
       accountId: z.number().int().positive().optional(),
     }),
   );
-  const cur = db.prepare("SELECT * FROM transactions WHERE id = ?").get(id) as { merchant: string; kind: string } | undefined;
+  const cur = db.prepare("SELECT * FROM transactions WHERE id = ?").get(id) as { merchant: string; kind: string; category_id: number | null; transfer_id: string | null } | undefined;
   if (!cur) throw new HttpError(404, "Transaction not found");
   // A transfer has two legs; changing one side's amount/account would unbalance it.
   if (cur.kind === "transfer" && (p.amount !== undefined || p.accountId !== undefined)) throw new HttpError(400, "Delete and re-create a transfer to change its amount or accounts");
   // Kind is kept as-is: a positive "expense" is a refund and should reduce that category's spend, not count as income.
-  const map: Record<string, unknown> = { date: p.date, category_id: p.categoryId, merchant: p.merchant, note: p.note, amount: p.amount, account_id: p.accountId };
+  // Clearing the description falls back to the category's name, as when adding.
+  const merchant = p.merchant === "" && cur.kind !== "transfer" ? categoryName(p.categoryId !== undefined ? p.categoryId : cur.category_id) : p.merchant;
+  const map: Record<string, unknown> = { date: p.date, category_id: p.categoryId, merchant, note: p.note, amount: p.amount, account_id: p.accountId };
   const keys = Object.keys(map).filter((k) => map[k] !== undefined);
-  if (keys.length) db.prepare(`UPDATE transactions SET ${keys.map((k) => `${k} = @${k}`).join(", ")} WHERE id = @id`).run({ ...Object.fromEntries(keys.map((k) => [k, map[k]])), id });
-  if (p.categoryId) learnMerchant(p.merchant ?? cur.merchant, p.categoryId);
+  db.transaction(() => {
+    if (keys.length) db.prepare(`UPDATE transactions SET ${keys.map((k) => `${k} = @${k}`).join(", ")} WHERE id = @id`).run({ ...Object.fromEntries(keys.map((k) => [k, map[k]])), id });
+    // Both legs of a transfer move together, or the two accounts would disagree about when it happened.
+    if (p.date && cur.transfer_id) db.prepare("UPDATE transactions SET date = ? WHERE transfer_id = ?").run(p.date, cur.transfer_id);
+  })();
+  if (p.categoryId && (p.merchant || (p.merchant === undefined && cur.merchant))) learnMerchant(p.merchant || cur.merchant, p.categoryId);
   return c.json({ ok: true });
 });
 
@@ -498,9 +509,27 @@ core.delete("/transactions/:id", (c) => {
 
 /** Re-insert rows previously returned by DELETE (Undo). */
 core.post("/transactions/restore", async (c) => {
-  const { rows } = await body(c, z.object({ rows: z.array(z.record(z.string(), z.unknown())).max(10) }));
+  const row = z.object({
+    id: z.number().int().positive(),
+    date: zDate,
+    account_id: z.number().int().positive(),
+    amount: z.number().int().safe(),
+    category_id: z.number().int().positive().nullable(),
+    merchant: z.string().max(200),
+    note: z.string().max(1000),
+    kind: z.enum(["expense", "income", "transfer", "adjustment"]),
+    source: z.enum(["manual", "email", "csv", "statement", "system"]),
+    transfer_id: z.string().max(100).nullable(),
+    created_at: z.string().max(40),
+    // Kept so CPF / T-bill / import bookkeeping still recognises the row (no double booking after Undo).
+    import_batch: z.string().max(100).nullable().default(null),
+    external_id: z.string().max(300).nullable().default(null),
+  });
+  const { rows } = await body(c, z.object({ rows: z.array(row).max(10) }));
   const ins = db.prepare(
-    "INSERT INTO transactions(id, date, account_id, amount, category_id, merchant, note, kind, source, transfer_id, created_at) VALUES (@id, @date, @account_id, @amount, @category_id, @merchant, @note, @kind, @source, @transfer_id, @created_at)",
+    `INSERT INTO transactions(id, date, account_id, amount, category_id, merchant, note, kind, source, transfer_id, created_at, import_batch, external_id)
+     VALUES (@id, @date, @account_id, @amount, @category_id, @merchant, @note, @kind, @source, @transfer_id, @created_at,
+       (SELECT id FROM import_batches WHERE id = @import_batch), @external_id)`,
   );
   db.transaction(() => {
     for (const r of rows) ins.run(r);
@@ -566,15 +595,20 @@ core.get("/analytics/daily", (c) => {
 core.get("/analytics/monthly", (c) => {
   const fx = fxRates();
   const scope = flowScope(c.req.query("accountId"));
+  // `?day=N` counts only days 1–N of every month — for fair "so far this month vs the same point
+  // in earlier months" comparisons while a month is still in progress.
+  const dayQ = Number(c.req.query("day"));
+  const upToDay = Number.isInteger(dayQ) && dayQ >= 1 && dayQ < 31 ? dayQ : null;
+  const dayFilter = upToDay ? " AND CAST(substr(t.date, 9, 2) AS INTEGER) <= @day" : "";
   const rows = db
     .prepare(
       `SELECT substr(t.date, 1, 7) month, t.kind, t.category_id, k.parent_id,
          CASE WHEN t.kind = 'transfer' AND t.amount >= 0 THEN 'in' WHEN t.kind = 'transfer' THEN 'out' ELSE '' END dir,
          SUM(t.amount) total, a.currency
        FROM transactions t JOIN accounts a ON a.id = t.account_id LEFT JOIN categories k ON k.id = t.category_id
-       WHERE ${scope.sql} GROUP BY month, t.kind, dir, t.category_id, a.currency ORDER BY month`,
+       WHERE ${scope.sql}${dayFilter} GROUP BY month, t.kind, dir, t.category_id, a.currency ORDER BY month`,
     )
-    .all({ acc: scope.acc }) as { month: string; kind: string; category_id: number | null; parent_id: number | null; dir: string; total: number; currency: string }[];
+    .all({ acc: scope.acc, day: upToDay ?? undefined }) as { month: string; kind: string; category_id: number | null; parent_id: number | null; dir: string; total: number; currency: string }[];
   type M = { month: string; income: number; spent: number; spend: Record<string, number>; earn: Record<string, number>; spendSub: Record<string, number>; earnSub: Record<string, number> };
   const months = new Map<string, M>();
   const allTime = new Map<string, number>();
@@ -616,7 +650,8 @@ core.get("/analytics/monthly", (c) => {
   if (!scope.acc)
     for (const m of months.values()) {
       const b = monthBounds(m.month);
-      (m as M & { invested?: number }).invested = investedBetween(b.start, b.end);
+      const end = upToDay && upToDay < b.days ? `${m.month}-${String(upToDay).padStart(2, "0")}` : b.end;
+      (m as M & { invested?: number }).invested = investedBetween(b.start, end);
     }
   // Month-end bank/cash balances (or the scoped account's balance) for the Cashflow → Monthly line chart.
   const balRows = scope.acc

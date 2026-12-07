@@ -176,7 +176,7 @@ function Overview({ cb, onEdit }: { cb: CardCashback; onEdit: () => void }) {
         )}
         {gated && (
           <p className="mt-3 rounded-lg bg-neg/10 px-3 py-2 text-xs text-neg-fg">
-            {p.tier ? "No spend tier reached in every month — no cashback this period" : `Minimum spend missed${r.minSpendGates === "all" ? " — no cashback this period" : " — bonus categories earn the base rate"}`}. You would have earned <Money cents={p.potential} currency={cur} />.
+            No spend tier reached in every month — no cashback this period. You would have earned <Money cents={p.potential} currency={cur} />.
           </p>
         )}
       </section>

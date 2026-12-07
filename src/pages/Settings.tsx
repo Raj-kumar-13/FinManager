@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Bot, Database, PiggyBank, Download, KeyRound, LogOut, Monitor, Moon, Palette, Plus, Sun, Tags, Trash2, Zap } from "lucide-react";
@@ -85,6 +85,7 @@ function Appearance() {
 
 function OllamaPanel({ initial }: { initial: OllamaStatus }) {
   const [st, setSt] = useState(initial);
+  useEffect(() => setSt(initial), [initial]); // follow /settings refetches
   const [testing, setTesting] = useState(false);
   const test = async () => {
     setTesting(true);

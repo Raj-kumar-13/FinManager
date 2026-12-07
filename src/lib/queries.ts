@@ -37,12 +37,22 @@ export function useAction<TArgs, TResult = unknown>(fn: (args: TArgs) => Promise
   });
 }
 
-/** Monthly income/spending by category — everyday cash flow, or one account's when `accountId` is given. */
-export const useAnalytics = (accountId?: number) =>
+/**
+ * Monthly income/spending by category — everyday cash flow, or one account's when `accountId` is given.
+ * `day` counts only days 1–day of each month (for "same point last month" comparisons).
+ */
+export const useAnalytics = (accountId?: number, day?: number, enabled = true) =>
   useQuery({
-    queryKey: ["analytics", accountId ?? "all"],
-    queryFn: () => api<{ months: AnalyticsMonth[]; categories: AnalyticsCategory[]; balances?: { month: string; balance: number }[] }>(`/analytics/monthly${accountId ? `?accountId=${accountId}` : ""}`),
+    queryKey: ["analytics", accountId ?? "all", day ?? "full"],
+    queryFn: () => {
+      const qs = new URLSearchParams();
+      if (accountId) qs.set("accountId", String(accountId));
+      if (day) qs.set("day", String(day));
+      const s = qs.toString();
+      return api<{ months: AnalyticsMonth[]; categories: AnalyticsCategory[]; balances?: { month: string; balance: number }[] }>(`/analytics/monthly${s ? `?${s}` : ""}`);
+    },
     placeholderData: keepPreviousData,
+    enabled,
   });
 export const useCards = () => useQuery({ queryKey: ["cards"], queryFn: () => api<CardSummary[]>("/cards") });
 export const usePlacements = () => useQuery({ queryKey: ["placements"], queryFn: () => api<Placement[]>("/placements") });

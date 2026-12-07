@@ -61,7 +61,7 @@ function TxRow({ t, categories, onEdit }: { t: Transaction; categories: Category
   const isTransfer = t.kind === "transfer" || t.kind === "adjustment";
   return (
     <li className="group flex items-center gap-3 border-b border-border/60 px-4 py-2.5 transition-colors last:border-0 hover:bg-surface-2/70">
-      <button type="button" onClick={onEdit} className="flex min-w-0 flex-1 items-center gap-3 text-left" aria-label={`Edit ${t.merchant}`}>
+      <button type="button" onClick={onEdit} className="flex min-w-0 flex-1 items-center gap-3 text-left" aria-label={`Edit ${t.merchant || t.category_name || "transaction"}`}>
         {isTransfer ? (
           <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-surface-3 text-muted">
             <ArrowLeftRight className="size-4" />
@@ -70,7 +70,7 @@ function TxRow({ t, categories, onEdit }: { t: Transaction; categories: Category
           <CategoryIcon icon={t.category_icon} tone={t.category_id ? "neutral" : "warn"} />
         )}
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm font-medium">{t.merchant || <span className="text-muted italic">No description</span>}</span>
+          <span className="block truncate text-sm font-medium">{t.merchant || t.category_name || <span className="text-muted italic">No description</span>}</span>
           <span className="flex items-center gap-1.5 truncate text-xs text-subtle">
             <src.icon className="size-3 shrink-0" aria-label={src.label} />
             {t.institution ? `${t.institution} · ` : ""}
@@ -141,27 +141,34 @@ export function TxEditor({ tx, onClose }: { tx: Transaction; onClose: () => void
   const isTransfer = tx.kind === "transfer";
   const save = useAction(
     () => {
-      const cents = parseMoneyInput(amount) ?? 0;
+      const cents = parseMoneyInput(amount);
+      if (!isTransfer && cents == null) throw new Error("Enter an amount");
       return patch(`/transactions/${tx.id}`, {
         merchant,
         note,
         date,
-        ...(isTransfer ? {} : { categoryId, accountId, amount: tx.amount < 0 ? -Math.abs(cents) : Math.abs(cents) }),
+        ...(isTransfer ? {} : { categoryId, accountId, amount: tx.amount < 0 ? -Math.abs(cents!) : Math.abs(cents!) }),
       });
     },
     { success: "Saved" },
   );
   const remove = async () => {
-    const r = await del<{ deleted: Record<string, unknown>[] }>(`/transactions/${tx.id}`);
+    let r: { deleted: Record<string, unknown>[] };
+    try {
+      r = await del<{ deleted: Record<string, unknown>[] }>(`/transactions/${tx.id}`);
+    } catch (e) {
+      toast.error((e as Error).message);
+      return;
+    }
     window.dispatchEvent(new Event("fm:refresh"));
     onClose();
     toast(`Deleted ${tx.merchant || "transaction"}${r.deleted.length > 1 ? " (both sides of the transfer)" : ""}`, {
       action: {
         label: "Undo",
-        onClick: async () => {
-          await post("/transactions/restore", { rows: r.deleted });
-          window.dispatchEvent(new Event("fm:refresh"));
-        },
+        onClick: () =>
+          post("/transactions/restore", { rows: r.deleted })
+            .then(() => window.dispatchEvent(new Event("fm:refresh")))
+            .catch((e) => toast.error(`Couldn't undo: ${(e as Error).message}`)),
       },
     });
   };
@@ -170,8 +177,8 @@ export function TxEditor({ tx, onClose }: { tx: Transaction; onClose: () => void
       className="space-y-4"
       onSubmit={async (e) => {
         e.preventDefault();
-        await save.mutateAsync(undefined);
-        onClose();
+        // Errors are already shown as a toast by useAction; keep the editor open so they can be fixed.
+        await save.mutateAsync(undefined).then(onClose, () => {});
       }}
     >
       <div className="grid grid-cols-[1fr_auto] gap-3">

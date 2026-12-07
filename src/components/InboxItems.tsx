@@ -162,7 +162,7 @@ export function InboxReviewCard({ item, active, onDone, footer }: { item: InboxI
     if (!active) return;
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement).closest("input, select, textarea") || e.metaKey || e.ctrlKey) return;
-      if (e.key === "a") (e.preventDefault(), doApprove());
+      if (e.key === "a" && accountId && signed != null) (e.preventDefault(), doApprove()); // same guard as the button
       if (e.key === "d") (e.preventDefault(), dismiss(item).then(onDone));
     };
     window.addEventListener("keydown", onKey);

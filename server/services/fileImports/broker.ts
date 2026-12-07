@@ -12,6 +12,7 @@ import {
   edited,
   finishBatch,
   isSkipped,
+  joinTransfer,
   lc,
   num,
   occurrenceKeys,
@@ -19,13 +20,15 @@ import {
   recordSkips,
   skippedIds,
   str,
+  transferCandidates,
   type Cell,
   type DayOrder,
   type Overrides,
+  type Relinked,
   type Table,
 } from "./common.js";
 
-export type BrokerFormat = "ibkr-activity" | "ibkr-flex" | "moomoo" | "generic";
+export type BrokerFormat = "ibkr-activity" | "ibkr-flex" | "moomoo" | "generic" | "moomoo-statement";
 
 export interface TradeRec {
   kind: "trade";
@@ -59,11 +62,31 @@ export interface CashRec {
 }
 export type BrokerRec = TradeRec | DividendRec | CashRec;
 
-interface Parsed {
+/** A statement's own consistency checks (rows add up to its printed totals). */
+export interface StatementCheck {
+  label: string;
+  ok: boolean;
+  detail: string;
+}
+/** A holding as printed on a broker statement. */
+export interface StatementPosition {
+  symbol: string;
+  name: string;
+  market: string;
+  currency: string;
+  quantity: number;
+  fund: boolean;
+}
+export interface ParsedBroker {
   format: BrokerFormat;
   records: BrokerRec[];
   skipped: { reason: string; count: number }[];
+  /** PDF statements only. */
+  checks?: StatementCheck[];
+  positions?: StatementPosition[];
+  period?: { from: string; to: string } | null;
 }
+type Parsed = ParsedBroker;
 
 const skip = (list: Map<string, number>, reason: string) => list.set(reason, (list.get(reason) ?? 0) + 1);
 const skippedList = (m: Map<string, number>) => [...m.entries()].map(([reason, count]) => ({ reason, count }));
@@ -322,6 +345,29 @@ function keyed(records: BrokerRec[]) {
 const tradeExists = (extId: string) => !!db.prepare("SELECT 1 FROM trades WHERE external_id = ? LIMIT 1").get(extId);
 const txExists = (extId: string) => !!db.prepare("SELECT 1 FROM transactions WHERE external_id = ? LIMIT 1").get(extId);
 
+/** A cash movement already in the brokerage account (typed by hand or from a bank-side transfer): same amount, within 3 days. */
+function cashManualMatch(accountId: number, cents: number, date: string, used: Set<number>) {
+  const rows = db
+    .prepare(
+      `SELECT id FROM transactions WHERE account_id = ? AND amount = ? AND external_id IS NULL AND date BETWEEN date(?, '-3 days') AND date(?, '+3 days')
+       ORDER BY abs(julianday(date) - julianday(?)), id`,
+    )
+    .all(accountId, cents, date, date, date) as { id: number }[];
+  const hit = rows.find((r) => !used.has(r.id));
+  if (hit) used.add(hit.id);
+  return hit?.id ?? null;
+}
+
+/** Shares held per symbol in one account, from its trades. */
+function heldQuantities(accountId: number) {
+  const rows = db
+    .prepare("SELECT symbol, SUM(CASE type WHEN 'buy' THEN quantity WHEN 'sell' THEN -quantity ELSE 0 END) q FROM trades WHERE account_id = ? GROUP BY symbol")
+    .all(accountId) as { symbol: string; q: number }[];
+  return new Map(rows.map((r) => [r.symbol, r.q]));
+}
+
+const asParsed = (input: Table | ParsedBroker): ParsedBroker => (Array.isArray(input) ? parseBroker(input) : input);
+
 /** A manually-entered trade for the same event (the user typed it before importing). */
 function manualMatch(accountId: number, symbol: string, r: TradeRec | DividendRec) {
   if (r.kind === "trade") {
@@ -354,9 +400,12 @@ const cashLabel = (r: CashRec) => r.description || (r.cashKind === "deposit" ? (
 /** "fees" = matches a trade you typed by hand; importing fills in its fees. */
 export type BrokerRowStatus = "new" | "fees" | "duplicate" | "skipped";
 
-export function previewBroker(rows: Table, filename: string, accountId?: number | null) {
-  const parsed = parseBroker(rows);
+export function previewBroker(input: Table | ParsedBroker, filename: string, accountId?: number | null) {
+  const parsed = asParsed(input);
   const acct = accountId ?? suggestAccount(parsed.format);
+  const acctCurrency = acct ? ((db.prepare("SELECT currency FROM accounts WHERE id = ?").get(acct) as { currency: string } | undefined)?.currency ?? null) : null;
+  const fx = fxRates();
+  const usedCash = new Set<number>();
   const known = new Set((db.prepare("SELECT symbol FROM securities").all() as { symbol: string }[]).map((s) => s.symbol));
   const removed = skippedIds();
   const symbols = new Map<string, { raw: string; suggested: string; name: string; currency: string; count: number; known: boolean }>();
@@ -380,6 +429,7 @@ export function previewBroker(rows: Table, filename: string, accountId?: number 
         if (m) status = rec.kind === "trade" && !m.fees && rec.fees > 0 ? "fees" : "duplicate";
       }
     } else if (txExists(extId)) status = "duplicate";
+    else if (acct && acctCurrency && cashManualMatch(acct, Math.round((rec.amount * 100 * (fx[rec.currency || acctCurrency] ?? 1)) / (fx[acctCurrency] ?? 1)), rec.date, usedCash)) status = "duplicate";
     if (status !== "duplicate" && removed.has(extId)) status = "skipped";
     list.push({ ...rec, id: extId, status, merchant: rec.kind === "cash" ? cashLabel(rec) : "", note: "" });
     if (status === "duplicate") duplicates++;
@@ -392,8 +442,18 @@ export function previewBroker(rows: Table, filename: string, accountId?: number 
     else counts[rec.cashKind === "deposit" ? "deposits" : rec.cashKind === "fee" ? "fees" : "interest"]++;
   }
   const dates = parsed.records.map((r) => r.date).sort();
+  // Statement holdings vs what your trades add up to (funds without a ticker aren't tracked as trades).
+  const held = acct ? heldQuantities(acct) : new Map<string, number>();
+  const positions = (parsed.positions ?? []).map((p) => {
+    const symbol = suggestYahoo(p.symbol, p.market === "SGX" ? "SG" : p.market, p.currency);
+    const have = p.fund ? null : Math.round((held.get(symbol) ?? 0) * 1e6) / 1e6;
+    return { ...p, yahoo: symbol, held: have, ok: have == null || Math.abs(have - p.quantity) < 1e-6 };
+  });
   return {
     format: parsed.format,
+    checks: parsed.checks ?? [],
+    positions,
+    period: parsed.period ?? null,
     filename,
     accountId: acct,
     total: parsed.records.length,
@@ -441,8 +501,8 @@ async function ensureSecurities(needed: Map<string, { name: string; currency: st
   }
 }
 
-export async function commitBroker(rows: Table, filename: string, opts: BrokerCommit) {
-  const parsed = parseBroker(rows);
+export async function commitBroker(input: Table | ParsedBroker, filename: string, opts: BrokerCommit) {
+  const parsed = asParsed(input);
   const acct = db.prepare("SELECT id, name, currency FROM accounts WHERE id = ?").get(opts.accountId) as { id: number; name: string; currency: string } | undefined;
   if (!acct) throw new HttpError(400, "Choose which brokerage account this file is for");
   const bank = opts.depositAccountId ? (db.prepare("SELECT id, currency FROM accounts WHERE id = ?").get(opts.depositAccountId) as { id: number; currency: string } | undefined) : undefined;
@@ -463,6 +523,8 @@ export async function commitBroker(rows: Table, filename: string, opts: BrokerCo
   const convert = (major: number, from: string, to: string) => Math.round((major * 100 * (fx[from] ?? 1)) / (fx[to] ?? 1));
   const result = { batchId: "", trades: 0, dividends: 0, cash: 0, duplicates: 0, feesUpdated: 0, removed: all.length - items.length };
   const feeUpdates: { id: number; prevFees: number }[] = [];
+  const relinked: Relinked[] = [];
+  const usedCash = new Set<number>();
   let earliest: string | null = null;
 
   db.transaction(() => {
@@ -487,12 +549,20 @@ export async function commitBroker(rows: Table, filename: string, opts: BrokerCo
           continue;
         }
         const cents = convert(rec.amount, rec.currency || acct.currency, acct.currency);
+        if (cashManualMatch(acct.id, cents, rec.date, usedCash)) {
+          result.duplicates++;
+          continue;
+        }
         const label = edited(overrides[extId]?.merchant, cashLabel(rec), 120) || cashLabel(rec);
         const note = edited(overrides[extId]?.note, "", 500);
         if (rec.cashKind === "deposit") {
-          const tid = crypto.randomUUID();
+          // The bank side may already be in the ledger (alert, statement import) — pair with it instead of adding a second one.
+          const bankCents = bank ? -convert(rec.amount, rec.currency || acct.currency, bank.currency) : 0;
+          const existing = bank ? transferCandidates({ notAccount: acct.id, accountId: bank.id, currency: bank.currency, amount: -bankCents, date: rec.date }).find((c) => !usedCash.has(c.id)) : undefined;
+          if (existing) usedCash.add(existing.id);
+          const tid = existing ? joinTransfer(existing.id, relinked) : crypto.randomUUID();
           insTx.run(rec.date, acct.id, cents, null, label, note, "transfer", tid, batch, extId);
-          if (bank) insTx.run(rec.date, bank.id, -convert(rec.amount, rec.currency || acct.currency, bank.currency), null, `${rec.amount > 0 ? "Deposit to" : "Withdrawal from"} ${acct.name}`, note, "transfer", tid, batch, extId);
+          if (bank && !existing) insTx.run(rec.date, bank.id, bankCents, null, `${rec.amount > 0 ? "Deposit to" : "Withdrawal from"} ${acct.name}`, note, "transfer", tid, batch, extId);
         } else if (rec.cashKind === "interest") insTx.run(rec.date, acct.id, cents, interestCat, label, note, "income", null, batch, extId);
         else insTx.run(rec.date, acct.id, cents, null, label, note, "adjustment", null, batch, extId);
         result.cash++;
@@ -523,7 +593,7 @@ export async function commitBroker(rows: Table, filename: string, opts: BrokerCo
       }
       if (!earliest || rec.date < earliest) earliest = rec.date;
     }
-    finishBatch(batch, { format: parsed.format, ...result, batchId: undefined, feeUpdates, skipsAdded: skips.added, skipsRestored: skips.restored, from: earliest, accountId: acct.id });
+    finishBatch(batch, { format: parsed.format, ...result, batchId: undefined, feeUpdates, relinked, skipsAdded: skips.added, skipsRestored: skips.restored, from: earliest, accountId: acct.id });
   })();
 
   if (earliest) scheduleRebuild(earliest);

@@ -1,5 +1,5 @@
 import { db, getSetting, setSetting } from "../db.js";
-import { monthBounds, shiftMonth, today } from "./ledger.js";
+import { fxRates, monthBounds, shiftMonth, toBase, today } from "./ledger.js";
 
 /**
  * Automatic CPF contributions. Employers pay CPF for month M's salary during month M+1
@@ -47,16 +47,17 @@ export function saveCpfSettings(s: Partial<CpfSettings>) {
   setSetting("cpf", { ...cpfSettings(), ...s });
 }
 
+/** Take-home salary credited in a month, in base-currency cents. */
 function salaryIn(month: string) {
   const { start, end } = monthBounds(month);
-  return (
-    db
-      .prepare(
-        `SELECT COALESCE(SUM(t.amount), 0) s FROM transactions t JOIN categories k ON k.id = t.category_id
-         WHERE t.kind = 'income' AND lower(k.name) LIKE '%salary%' AND t.date BETWEEN ? AND ?`,
-      )
-      .get(start, end) as { s: number }
-  ).s;
+  const fx = fxRates();
+  const rows = db
+    .prepare(
+      `SELECT SUM(t.amount) s, a.currency FROM transactions t JOIN categories k ON k.id = t.category_id JOIN accounts a ON a.id = t.account_id
+       WHERE t.kind = 'income' AND lower(k.name) LIKE '%salary%' AND t.date BETWEEN ? AND ? GROUP BY a.currency`,
+    )
+    .all(start, end) as { s: number; currency: string }[];
+  return rows.reduce((sum, r) => sum + toBase(r.s, r.currency, fx), 0);
 }
 
 const creditDate = (salaryMonth: string, day: number) => {

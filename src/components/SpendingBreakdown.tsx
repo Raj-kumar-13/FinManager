@@ -23,6 +23,7 @@ export function SpendingBreakdown({
   layout = "stacked",
   subTotals,
   positiveIsGood = false,
+  currency,
 }: {
   totals: Record<string, number>;
   categories: AnalyticsCategory[];
@@ -37,6 +38,8 @@ export function SpendingBreakdown({
   subTotals?: Record<string, number>;
   /** True for income (higher = green, lower = red); false for spending (higher = red, lower = green). */
   positiveIsGood?: boolean;
+  /** Currency of the totals (default: base currency) — e.g. a USD account's own view. */
+  currency?: string;
 }) {
   const { slices, all } = useMemo(() => toSlices(totals, categories), [totals, categories]);
   const total = all.reduce((s, x) => s + x.value, 0);
@@ -66,6 +69,7 @@ export function SpendingBreakdown({
             onSelect?.(!s || s.id === "other" ? null : s.id);
           }}
           centerLabel={centerLabel}
+          currency={currency}
           size={196}
           legend={false}
         />
@@ -99,13 +103,13 @@ export function SpendingBreakdown({
                     </span>
                     <span className="flex shrink-0 items-baseline gap-2">
                       {diff != null && Math.abs(diff) >= 0.05 && (
-                        <span className={cx("num text-[11px] whitespace-nowrap", (positiveIsGood ? diff > 0 : diff < 0) ? "text-pos-fg" : "text-neg-fg")} title={`${money(avg ?? 0)} ${averageLabel}`}>
+                        <span className={cx("num text-[11px] whitespace-nowrap", (positiveIsGood ? diff > 0 : diff < 0) ? "text-pos-fg" : "text-neg-fg")} title={`${money(avg ?? 0, { currency })} ${averageLabel}`}>
                           {diff > 0 ? "▲" : "▼"}
                           {pct(Math.abs(diff), { decimals: 0 })} vs {averageLabel}
                         </span>
                       )}
                       <span className="num font-medium" data-private>
-                        {money(s.value, { decimals: 0 })}
+                        {money(s.value, { decimals: 0, currency })}
                       </span>
                     </span>
                   </span>
@@ -134,7 +138,7 @@ export function SpendingBreakdown({
                         <span className="flex-1 truncate">{x.name}</span>
                         <span className="num w-10 text-right text-[11px] text-subtle">{pct(s.value ? x.value / s.value : 0, { decimals: 0 })}</span>
                         <span className="num w-20 text-right font-medium" data-private>
-                          {money(x.value, { decimals: 0 })}
+                          {money(x.value, { decimals: 0, currency })}
                         </span>
                       </button>
                     </li>

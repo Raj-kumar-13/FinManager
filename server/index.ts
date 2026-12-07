@@ -8,8 +8,7 @@ import { bodyLimit } from "hono/body-limit";
 import fs from "node:fs";
 import path from "node:path";
 import { config } from "./config.js";
-import { db, getSetting } from "./db.js";
-import { rebuildHistoryFromMarket } from "./services/history.js";
+import { db } from "./db.js";
 import { hasIngestToken, hasValidSession, requireAuth } from "./auth.js";
 import { HttpError, ingestEmail } from "./services/inbox.js";
 import { takeSnapshot } from "./services/snapshots.js";
@@ -137,10 +136,6 @@ every(60, "snapshot", () => {
   if (bookCpf()) console.log("[cpf] booked contributions");
   takeSnapshot();
 });
-// v2 changed portfolio history to "value vs deposits"; v3 separates T-bills from brokerage history & excludes tracking-only placements.
-if (getSetting("historyVersion", 1) < 3 && !getSetting("demo", false) && db.prepare("SELECT 1 FROM trades LIMIT 1").get()) {
-  setTimeout(() => rebuildHistoryFromMarket().catch((e) => console.warn("[history]", (e as Error).message)), 10_000);
-}
 every(config.priceRefreshMinutes, "prices", async () => {
   await refreshPrices();
   takeSnapshot();

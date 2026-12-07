@@ -60,13 +60,22 @@ export function parseLooseDate(raw: string | undefined | null, fallback?: string
   const s = raw.trim();
   const pad = (n: number) => String(n).padStart(2, "0");
   const year = (y?: string) => (!y ? new Date(fallback ?? Date.now()).getFullYear() : y.length === 2 ? 2000 + Number(y) : Number(y));
+  // A real calendar date or nothing (e.g. 31 Feb or a 13th month falls back).
+  const ymd = (y: number, mo: number, d: number) => {
+    const dt = new Date(Date.UTC(y, mo - 1, d));
+    return mo >= 1 && mo <= 12 && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d ? `${y}-${pad(mo)}-${pad(d)}` : null;
+  };
   let m: RegExpMatchArray | null;
-  if ((m = s.match(/(\d{4})-(\d{1,2})-(\d{1,2})/))) return `${m[1]}-${pad(+m[2])}-${pad(+m[3])}`;
-  if ((m = s.match(/(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})/))) return `${year(m[3])}-${pad(+m[2])}-${pad(+m[1])}`;
+  if ((m = s.match(/(\d{4})-(\d{1,2})-(\d{1,2})/))) return ymd(+m[1], +m[2], +m[3]) ?? fb;
+  if ((m = s.match(/(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})/))) {
+    // Day-first, unless that's impossible and month-first works (12/25/2026).
+    const [a, b] = [+m[1], +m[2]];
+    return ymd(year(m[3]), b, a) ?? (b > 12 ? ymd(year(m[3]), a, b) : null) ?? fb;
+  }
   if ((m = s.match(/(\d{1,2})\s*([A-Za-z]{3})[a-z]*\.?,?\s*(\d{4}|\d{2})?/)) && MONTHS[m[2].toLowerCase()])
-    return `${year(m[3])}-${pad(MONTHS[m[2].toLowerCase()])}-${pad(+m[1])}`;
+    return ymd(year(m[3]), MONTHS[m[2].toLowerCase()], +m[1]) ?? fb;
   if ((m = s.match(/([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s*(\d{4})?/)) && MONTHS[m[1].toLowerCase()])
-    return `${year(m[3])}-${pad(MONTHS[m[1].toLowerCase()])}-${pad(+m[2])}`;
+    return ymd(year(m[3]), MONTHS[m[1].toLowerCase()], +m[2]) ?? fb;
   return fb;
 }
 
@@ -178,9 +187,24 @@ Debit = money leaving the account (purchases, payments, withdrawals). If the ema
 
 export function matchingRules(email: Pick<EmailInput, "from" | "subject">) {
   const rules = db.prepare("SELECT * FROM parse_rules WHERE enabled = 1 ORDER BY id").all() as RuleRow[];
-  const from = email.from.toLowerCase();
   const subject = email.subject.toLowerCase();
-  return rules.filter((r) => (!r.sender || from.includes(r.sender.toLowerCase())) && (!r.subject || subject.includes(r.subject.toLowerCase())));
+  return rules.filter((r) => (!r.sender || senderMatches(email.from, r.sender)) && (!r.subject || subject.includes(r.subject.toLowerCase())));
+}
+
+/**
+ * Whether a From header ("DBS <ibanking.alert@dbs.com>") is the rule's sender: the exact address, or for a
+ * domain ("dbs.com" / "@dbs.com") any address at it or its subdomains. Never a substring —
+ * "alerts@dbs.com.evil.io" must not pass as "alerts@dbs.com".
+ */
+export function senderMatches(fromHeader: string, sender: string) {
+  const want = sender.trim().toLowerCase();
+  const addrs = fromHeader.toLowerCase().match(/[^\s<>"',;:]+@[^\s<>"',;:]+/g) ?? [];
+  return addrs.some((a) => {
+    if (want.includes("@") && !want.startsWith("@")) return a === want;
+    const domain = want.replace(/^@/, "");
+    const host = a.slice(a.lastIndexOf("@") + 1);
+    return host === domain || host.endsWith(`.${domain}`);
+  });
 }
 
 /** Regex rules first → local LLM → generic heuristic. */
@@ -188,7 +212,7 @@ export async function parseEmail(email: EmailInput): Promise<ParseResult> {
   for (const rule of matchingRules(email)) {
     const r = applyRule(rule, email);
     if (r?.ok) {
-      db.prepare("UPDATE parse_rules SET hits = hits + 1, last_hit_at = datetime('now') WHERE name = ?").run(rule.name);
+      db.prepare("UPDATE parse_rules SET hits = hits + 1, last_hit_at = datetime('now') WHERE id = ?").run(rule.id);
       return r;
     }
   }

@@ -248,6 +248,7 @@ export function Donut({
   selected,
   onSelect,
   centerLabel = "Total",
+  currency,
   size = 168,
   legend = true,
 }: {
@@ -255,6 +256,8 @@ export function Donut({
   selected?: string | null;
   onSelect?: (label: string | null) => void;
   centerLabel?: string;
+  /** Currency of the values (default: base currency). */
+  currency?: string;
   size?: number;
   legend?: boolean;
 }) {
@@ -290,7 +293,7 @@ export function Donut({
           <div>
             <div className="text-[11px] text-subtle">{focused ? focused.label : centerLabel}</div>
             <div className="num text-sm font-semibold" data-private>
-              {money(focused ? focused.value : total, { compact: true })}
+              {money(focused ? focused.value : total, { compact: true, currency })}
             </div>
             {focused && <div className="num text-[11px] text-muted">{pct(total ? focused.value / total : 0)}</div>}
           </div>

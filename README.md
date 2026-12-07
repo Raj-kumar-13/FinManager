@@ -41,7 +41,7 @@ works with any base currency.
 | **T-bills & deposits** | SGS T-bills (face value + cut-off yield → cost) and fixed deposits. Interest accrues daily into net worth, matures automatically, and rollovers reuse the payout. |
 | **Net Worth & Accounts** | Accounts by type, one-click reconciliation, daily snapshots, month-end table. **Credit cards** each have their own billing cycle with statement balance, amount due, due date, cycle spend and a one-tap *Pay*, plus **cashback tracking** (monthly / per cycle / quarterly with spend tiers like UOB One). |
 | **CPF** | Contributions credited automatically on the 18th for last month's salary, worked out from your take-home pay (or a fixed amount). |
-| **Imports** | **Money Manager** Excel export, **IBKR / Moomoo** statements (trades with fees, dividends, deposits), bank CSV / PDF statements, and bank alert **emails** (IMAP or webhook). Every file import has a preview where you can **edit or remove any row**, mapping, de-duplication and one-click undo. |
+| **Imports** | **Money Manager** Excel export, **IBKR / Moomoo** statements (trades with fees, dividends, deposits), **UOB card & account PDF statements** reconciled line by line against your ledger, other bank CSV / PDF statements, and bank alert **emails** (IMAP or webhook). Every file import has a preview where you can **edit or remove any row**, mapping, de-duplication and one-click undo. |
 | **Everywhere** | Quick add (`N`), command palette (`⌘K`), privacy blur (`H`), dark/light themes, installable PWA with offline read-only cache, optional **local AI analyst** (Ollama, nothing leaves your server). |
 
 <p>
@@ -67,7 +67,9 @@ docker compose up -d --build    # → http://<server-ip>:8080
 
 Open the URL, create a password, then pick **Start fresh** or **Explore with
 demo data** (you can erase the demo later in *Settings → Data*). The database
-lives in `./data/finmanager.db`. Schema upgrades run automatically on start.
+lives in `./data/finmanager.db`. There are no automatic schema upgrades yet: if a new
+version changes the database layout, the app refuses to start on an older database —
+move `data/finmanager.db` aside (keep it as a backup) and start fresh.
 
 On your phone, open the URL and use **Add to Home Screen** to install it as an app.
 
@@ -231,10 +233,34 @@ unless you tick *count as income*.
   **Reconcile** the app's cash balance and the difference is booked as fees.
   - **IBKR**: *Performance & Reports → Statements → Activity statement → CSV*
     (or a Flex Query CSV). Trades, fees, dividends, withholding tax, deposits and interest.
-  - **Moomoo**: export order history (CSV) from the desktop app. Formats vary
-    between versions; the preview shows exactly what was detected.
+  - **Moomoo**: the **monthly statement PDF** brings in deposits, withdrawals and
+    dividends, checks the cash totals, and compares the statement's holdings with
+    your trades. Pick the bank the deposits came from and they pair with the bank
+    rows already in your ledger. Trades aren't read from the PDF: export order
+    history (CSV) from the desktop app for those. CSV formats vary between
+    versions; the preview shows exactly what was detected.
 - Prices and FX refresh automatically. The performance history is rebuilt from
   market data when you log or import past trades.
+
+### Bank & card statements (PDF)
+
+**Inbox & Imports → Import files → Bank statement**, drop the PDF:
+
+- **UOB credit card** and **UOB account** (e.g. One Account) e-statements are read
+  exactly. The rows are checked against the totals printed on the statement, so
+  you'll see a warning if the layout ever changes.
+- Each statement row is compared with the account's ledger:
+  - **Missing**: added, with a guessed category. Card payments and bill payments
+    pair with the matching row on your other account as a transfer.
+  - **Different**: same transaction with another date or amount (an email alert
+    in another currency, a typo). Corrected to the statement's values.
+  - **Not on the statement**: ledger rows in that period the bank doesn't have,
+    such as a duplicate. Listed only; they're deleted only if you tick them.
+    Card charges from the last few days usually post on the next statement.
+- The preview shows the statement balance against FinManager's, before and after
+  your changes. Re-importing the same statement is safe, and undo (Recent imports)
+  restores everything it added, corrected or deleted.
+- Other banks' PDFs fall back to the local AI reader and land in the review queue.
 
 ### Bank alert emails
 
@@ -273,7 +299,7 @@ npm test           # vitest: parsing, ledger, cards, T-bills, CPF, importers
 npx tsc -b         # typecheck client + server
 ```
 
-Layout: `server/` (Hono API, SQLite migrations in `db.ts`, services in
+Layout: `server/` (Hono API, SQLite schema in `db.ts`, services in
 `server/services/`), `src/` (React app: `pages/`, `components/`, `lib/`).
 
 ## Exposing it safely

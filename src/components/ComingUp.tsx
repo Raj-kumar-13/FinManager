@@ -41,7 +41,7 @@ export function ComingUp() {
                 {it.sort < 0 ? "Overdue" : it.sort === 0 ? "Due today" : `Due in ${it.sort}d`} · {it.c.configured ? shortDate(it.c.lastStatement.dueDate) : ""}
               </span>
             </span>
-            <Money cents={it.c.configured ? it.c.lastStatement.due : 0} className="font-semibold" />
+            <Money cents={it.c.configured ? it.c.lastStatement.due : 0} currency={it.c.currency} className="font-semibold" />
           </button>
         ) : (
           <Link key={it.key} to="/portfolio" className="flex min-w-64 snap-start items-center gap-3 rounded-2xl border border-border bg-surface px-4 py-3 transition hover:border-border-strong">

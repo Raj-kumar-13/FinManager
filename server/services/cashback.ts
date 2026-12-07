@@ -8,8 +8,8 @@ import { today } from "./ledger.js";
  * Credit-card cashback tracking. Each card can carry a rules document (accounts.rewards, JSON):
  * a reward period (statement cycle / calendar quarter / calendar month), a base rate, bonus
  * rules by category (a parent category includes its subcategories) or merchant keyword, caps,
- * excluded categories and minimum-spend conditions (per period, or in every calendar month of
- * the period — e.g. quarterly cards that need a minimum spend each month).
+ * excluded categories and spend tiers (a minimum spend — and optionally a number of purchases —
+ * in every calendar month of the period, e.g. UOB One's quarterly tiers).
  *
  * Spending = `expense` transactions on the card (refunds — positive expenses — reduce it).
  * Payments and other transfers never count. Amounts are in the card's currency.
@@ -51,11 +51,8 @@ export const rewardRulesSchema = z.object({
     .transform((t) => [...t].sort((a, b) => a.minMonthly - b.minMonthly)),
   /** "instead": bonus spend earns the bonus rate rather than the base. "extra": bonus is added on top of the base. */
   bonusMode: z.enum(["instead", "extra"]).default("instead"),
-  minSpend: z.object({ amount: z.number().int().positive().safe(), per: z.enum(["period", "month"]) }).nullish(),
-  /** Minimum number of purchases per calendar month (per period for cycle/month periods). */
+  /** With tiers: minimum number of purchases per calendar month (per period for cycle/month periods). */
   minTransactions: z.number().int().positive().max(1000).nullish(),
-  /** "all" (default): nothing is earned unless the minimum is met. "bonus": only bonus rates need it. */
-  minSpendGates: z.enum(["all", "bonus"]).default("all"),
   excludeCategoryIds: zIds.default([]),
   note: z.string().trim().max(300).default(""),
 });
@@ -108,7 +105,7 @@ export function periodFor(kind: RewardRules["period"], statementDay: number | nu
   return { key: `month:${a.from.slice(0, 7)}`, label: `${MON[a.m - 1]} ${a.y}`, from: a.from, to: a.to };
 }
 
-/** Calendar months overlapping a period (used for per-month minimum spend). */
+/** Calendar months overlapping a period (tiers are checked month by month). */
 function monthsOf(p: Period) {
   const out: { label: string; from: string; to: string }[] = [];
   let [y, m] = p.from.split("-").map(Number);
@@ -152,10 +149,11 @@ export interface PeriodResult extends Period {
   excluded: number;
   count: number;
   rules: RuleResult[];
-  potential: number; // cashback if minimum-spend conditions are met (after caps)
-  cashback: number; // what the period earns given the conditions (pending checks count as met)
+  potential: number; // cashback if a spend tier is reached (after caps)
+  cashback: number; // what the period earns given the tiers (months in progress count as met)
   cap: number | null;
   capped: boolean;
+  /** Month-by-month checks against the tier being earned (or the first tier if none). */
   minSpend: null | { per: "period" | "month"; amount: number; minTransactions: number | null; met: boolean | null; checks: MinCheck[] };
   /** Spend tiers: which one this period is on (null = none), and each tier's status. */
   tier: null | { index: number | null; tiers: { minMonthly: number; rate: number; cap: number | null; status: "met" | "missed" | "pending" }[] };
@@ -198,14 +196,12 @@ function classify(c: Compiled, t: Tx): number | null {
 }
 
 /** Cashback from per-bucket spend (bonus rules then base), with caps. */
-function earn(c: Compiled, spend: number[], baseSpend: number, bonusAllowed: boolean, baseRate = c.rules.baseRate, baseCap: number | null = null) {
+function earn(c: Compiled, spend: number[], baseSpend: number, baseRate = c.rules.baseRate, baseCap: number | null = null) {
   const extra = c.rules.bonusMode === "extra";
   const rules: RuleResult[] = c.bonus.map((b, i) => {
     const s = Math.max(0, spend[i]);
-    // Without the bonus (minimum missed) this spend earns the base rate instead ("instead" mode), or nothing extra.
-    const rate = bonusAllowed ? b.rate : extra ? 0 : baseRate;
-    const uncapped = Math.round(s * rate);
-    return { name: b.name, rate, spend: s, uncapped, earned: bonusAllowed && b.cap != null ? Math.min(uncapped, b.cap) : uncapped, cap: b.cap, base: false };
+    const uncapped = Math.round(s * b.rate);
+    return { name: b.name, rate: b.rate, spend: s, uncapped, earned: b.cap != null ? Math.min(uncapped, b.cap) : uncapped, cap: b.cap, base: false };
   });
   // "extra": base cashback is earned on all eligible spend, bonus categories included.
   const bs = Math.max(0, baseSpend + (extra ? spend.reduce((a, x) => a + Math.max(0, x), 0) : 0));
@@ -243,28 +239,8 @@ export function computePeriod(c: Compiled, p: Period, txs: Tx[], ref: string): P
   }
   const eligible = Math.max(0, spend.reduce((a, s) => a + s, 0) + base);
 
-  // Minimum-spend checks: each calendar month for per-month minimums on quarterly periods; otherwise the whole period.
   const r = c.rules;
   let minSpend: PeriodResult["minSpend"] = null;
-  if (r.minSpend || r.minTransactions) {
-    const per = r.minSpend?.per ?? "month";
-    const windows = per === "month" && r.period === "quarter" ? monthsOf(p) : [{ label: p.label, from: p.from, to: p.to }];
-    const checks: MinCheck[] = windows.map((w) => {
-      let s = 0;
-      let n = 0;
-      for (const t of inP) {
-        if (t.date < w.from || t.date > w.to || classify(c, t) === null) continue;
-        s -= t.amount;
-        if (t.amount < 0) n++;
-      }
-      const required = r.minSpend?.amount ?? 0;
-      const requiredCount = r.minTransactions ?? null;
-      const ok = s >= required && (requiredCount == null || n >= requiredCount);
-      return { label: w.label, from: w.from, to: w.to, spend: Math.max(0, s), count: n, required, requiredCount, status: ok ? "met" : w.to >= ref ? "pending" : "missed" };
-    });
-    const met = checks.some((x) => x.status === "missed") ? false : checks.every((x) => x.status === "met") ? true : null;
-    minSpend = { per, amount: r.minSpend?.amount ?? 0, minTransactions: r.minTransactions ?? null, met, checks };
-  }
 
   // Spend tiers: per month of the period (whole period for cycle/month cards).
   let tier: PeriodResult["tier"] = null;
@@ -315,9 +291,8 @@ export function computePeriod(c: Compiled, p: Period, txs: Tx[], ref: string): P
     minSpend = { per: r.period === "quarter" ? "month" : "period", amount: target.minMonthly, minTransactions: r.minTransactions ?? null, met, checks };
   }
 
-  const full = earn(c, spend, base, true, tierRate, tierCap);
-  const gated = noTier || (!r.tiers.length && minSpend?.met === false);
-  const actual = gated ? (!noTier && r.minSpendGates === "bonus" ? earn(c, spend, base, false) : { ...full, total: 0 }) : full;
+  const full = earn(c, spend, base, tierRate, tierCap);
+  const actual = noTier ? { ...full, total: 0 } : full;
 
   let projected: number | null = null;
   let projectedSpend: number | null = null;
@@ -328,8 +303,8 @@ export function computePeriod(c: Compiled, p: Period, txs: Tx[], ref: string): P
     daysLeft = Math.max(0, daysBetween(ref, p.to));
     const f = total / elapsed;
     projectedSpend = Math.round(eligible * f);
-    // Already-missed minimums stay missed; otherwise assume the pace holds.
-    projected = gated && (noTier || r.minSpendGates === "all") ? 0 : earn(c, spend.map((s) => s * f), base * f, !gated, tierRate, tierCap).total;
+    // A tier already missed stays missed; otherwise assume the pace holds.
+    projected = noTier ? 0 : earn(c, spend.map((s) => s * f), base * f, tierRate, tierCap).total;
   }
 
   return {

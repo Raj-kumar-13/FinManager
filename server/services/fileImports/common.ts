@@ -205,3 +205,49 @@ export function recordSkips(kind: string, candidates: string[], overrides: Overr
 
 /** Edited text, trimmed and whitespace-collapsed, or the original when the user didn't change it. */
 export const edited = (value: string | undefined, fallback: string, max: number) => (value === undefined ? fallback : value.replace(/\s+/g, " ").trim()).slice(0, max);
+
+// ── Transfers between your own accounts ──────────────────────────────────
+/** How a ledger row looked before an import made it a transfer leg — undo puts it back. */
+export interface Relinked {
+  id: number;
+  kind: string;
+  category_id: number | null;
+  transfer_id: string | null;
+}
+
+export interface TransferCandidate {
+  id: number;
+  account_id: number;
+  account_name: string;
+  date: string;
+  amount: number;
+  merchant: string;
+  kind: string;
+  transfer_id: string | null;
+}
+
+/**
+ * The other side of a transfer already in the ledger: same amount the opposite way, within 4 days, on another account in
+ * the same currency, and not already paired. `accountId` narrows it to one account.
+ */
+export function transferCandidates(o: { notAccount: number; accountId?: number | null; currency: string; amount: number; date: string }) {
+  return db
+    .prepare(
+      `SELECT t.id, t.account_id, a.name account_name, t.date, t.amount, t.merchant, t.kind, t.transfer_id
+       FROM transactions t JOIN accounts a ON a.id = t.account_id
+       WHERE t.account_id != ? ${o.accountId ? "AND t.account_id = ?" : ""} AND a.archived = 0 AND a.currency = ? AND t.amount = ?
+         AND t.date BETWEEN date(?, '-4 days') AND date(?, '+4 days')
+         AND (t.transfer_id IS NULL OR (SELECT COUNT(*) FROM transactions p WHERE p.transfer_id = t.transfer_id) = 1)
+       ORDER BY abs(julianday(t.date) - julianday(?)), t.id LIMIT 10`,
+    )
+    .all(...[o.notAccount, ...(o.accountId ? [o.accountId] : []), o.currency, -o.amount, o.date, o.date, o.date]) as TransferCandidate[];
+}
+
+/** Makes an existing row the other leg of a transfer and returns the transfer id to give the new leg. */
+export function joinTransfer(txId: number, relinked: Relinked[]): string {
+  const t = db.prepare("SELECT id, kind, category_id, transfer_id FROM transactions WHERE id = ?").get(txId) as Relinked;
+  relinked.push({ ...t });
+  const tid = t.transfer_id ?? crypto.randomUUID();
+  db.prepare("UPDATE transactions SET kind = 'transfer', transfer_id = ?, category_id = NULL WHERE id = ?").run(tid, txId);
+  return tid;
+}

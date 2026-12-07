@@ -117,8 +117,8 @@ export interface Placement {
   rate: number | null;
   from_account_id: number | null;
   payout_account_id: number | null;
-  tracking_only?: number;
-  trackingOnly?: boolean;
+  /** 1 = only remembers dates & yield; nothing is booked. */
+  tracking_only: number;
   from_name: string | null;
   payout_name: string | null;
   status: "active" | "matured";
@@ -212,7 +212,7 @@ export interface Dashboard {
   allocation: { label: string; value: number }[];
   netWorthSeries: { date: string; value: number }[];
   inbox: { pending: number; items: InboxItem[] };
-  topCategories: { id: number; name: string; icon: string; budget: number; spent: number }[];
+  topCategories: { id: number; name: string; icon: string; spent: number }[];
 }
 
 export interface Holding {
@@ -255,9 +255,9 @@ export interface InvestApp {
   unrealized: number;
   realized: number;
   dividends: number;
-  interest: number;
   other: number;
-  kind: "brokerage" | "fixed_income";
+  /** Uninvested cash in the account's own currency. */
+  cashNative: number;
 }
 export interface PerfDay {
   date: string;
@@ -298,7 +298,7 @@ export interface Portfolio {
   holdings: Holding[];
   history: { date: string; value: number; cost: number }[];
   apps: InvestApp[];
-  totals: { deposits: number; cash: number; value: number; profit: number; profitPct: number | null; unrealized: number; realized: number; dividends: number; interest: number; other: number };
+  totals: { deposits: number; cash: number; value: number; profit: number; profitPct: number | null; unrealized: number; realized: number; dividends: number; other: number };
 }
 export interface Trade {
   id: number;
@@ -318,7 +318,7 @@ export interface NetWorthPoint {
   date: string;
   cash: number;
   investments: number;
-  fixedIncome?: number;
+  fixedIncome: number;
   retirement: number;
   other: number;
   liabilities: number;
@@ -361,15 +361,9 @@ export interface OllamaStatus {
   error: string | null;
 }
 export interface Settings {
-  baseCurrency: string;
   autoApprove: boolean;
   autoApproveThreshold: number;
   ollama: OllamaStatus;
-  priceRefreshMinutes: number;
-  ingestWebhook: boolean;
-  imapConfigured: boolean;
-  imapMailbox: string;
-  imapUser: string;
   dataDir: string;
   empty: boolean;
 }

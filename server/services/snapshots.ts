@@ -11,7 +11,10 @@ export function takeSnapshot(date = today()) {
     cost = 0;
   db.transaction(() => {
     for (const a of accts) {
-      if (a.archived) continue;
+      if (a.archived) {
+        db.prepare("DELETE FROM snapshots WHERE date = ? AND account_id = ?").run(date, a.id);
+        continue;
+      }
       upsert.run(date, a.id, a.valueBase);
       // Portfolio = investment accounts' total value (cash + holdings) vs net deposits into them.
       if (a.isInvestment) {

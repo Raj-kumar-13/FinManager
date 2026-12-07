@@ -1,7 +1,7 @@
 import { Fragment, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ArrowRight, CandlestickChart, FileSpreadsheet, FileUp, History, Undo2, Wallet } from "lucide-react";
+import { ArrowRight, CandlestickChart, CircleCheck, FileSpreadsheet, FileUp, History, TriangleAlert, Undo2, Wallet } from "lucide-react";
 import { api, del, type Account, type Category } from "@/lib/api";
 import type { BrokerCommitResult, BrokerPreview, BrokerRecord, BrokerRow, ImportBatch, MMCommitResult, MMMapping, MMPreview, MMRow, MMSubTarget, Overrides } from "@/lib/importTypes";
 import { useAccounts, useAction, useCategories } from "@/lib/queries";
@@ -450,6 +450,7 @@ const FORMAT_LABEL: Record<string, string> = {
   "ibkr-activity": "IBKR activity statement",
   "ibkr-flex": "IBKR Flex query",
   moomoo: "Moomoo order history",
+  "moomoo-statement": "Moomoo monthly statement",
   generic: "Generic trades file",
 };
 
@@ -505,7 +506,7 @@ export function BrokerImport() {
   const [ov, setOv] = useState<Overrides>({});
 
   const load = async (f: File, acct = accountId) => {
-    if (!/\.(csv|txt|xlsx|xls)$/i.test(f.name)) return toast.error("Use a .csv (or .xlsx) export from your broker");
+    if (!/\.(csv|txt|xlsx|xls|pdf)$/i.test(f.name)) return toast.error("Use a .csv (or .xlsx) export from your broker, or a moomoo monthly statement PDF");
     setBusy(true);
     try {
       const p = await upload<BrokerPreview>("/import/broker/preview", f, acct ? { accountId: acct } : {});
@@ -561,7 +562,13 @@ export function BrokerImport() {
               ))}
             </Select>
           </Field>
-          <DropZone accept=".csv,.txt,.xlsx,.xls" busy={busy} title="Drop an IBKR or Moomoo export, or click to choose" hint="CSV (or Excel) · max 15 MB · nothing is written until you confirm" onFile={(f) => load(f)} />
+          <DropZone
+            accept=".csv,.txt,.xlsx,.xls,.pdf"
+            busy={busy}
+            title="Drop an IBKR or Moomoo export, or click to choose"
+            hint="CSV (or Excel) · moomoo monthly statement PDF · max 15 MB · nothing is written until you confirm"
+            onFile={(f) => load(f)}
+          />
         </Card>
         <Card className="p-5">
           <h3 className="mb-3 text-sm font-semibold">Where to get the file</h3>
@@ -571,7 +578,8 @@ export function BrokerImport() {
                 <b className="text-fg">IBKR</b>: Performance & Reports → Statements → <i>Activity</i> statement, period of your choice, format <b className="text-fg">CSV</b>. Trades, dividends + withholding tax, deposits, fees and interest are all read. A Flex Query CSV with trades also works.
               </>,
               <>
-                <b className="text-fg">Moomoo</b>: in the desktop app, open order history for your account and export it (CSV). Export formats differ between versions — the preview below shows exactly what was detected before anything is saved.
+                <b className="text-fg">Moomoo</b>: the <b className="text-fg">monthly statement PDF</b> (Account → Statements) brings in deposits, withdrawals and dividends, and checks your holdings against it. For trades, also export the
+                order history (CSV) from the desktop app — the preview shows exactly what was detected before anything is saved.
               </>,
               "Check the Yahoo symbols (SGX shares need “.SI”, HK shares “.HK”) and import. Re-importing an overlapping period is safe; one click undoes it.",
             ]}
@@ -631,7 +639,62 @@ export function BrokerImport() {
             ))}
           </div>
         )}
+        {preview.checks.length > 0 && (
+          <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-xs">
+            {preview.checks.map((ch) => (
+              <span key={ch.label} className={cx("flex items-center gap-1.5", ch.ok ? "text-muted" : "text-warn-fg")} title={ch.detail}>
+                {ch.ok ? <CircleCheck className="size-3.5 text-pos-fg" /> : <TriangleAlert className="size-3.5" />}
+                {ch.label}
+                {!ch.ok && <span>· {ch.detail}</span>}
+              </span>
+            ))}
+          </div>
+        )}
       </Card>
+
+      {preview.positions.length > 0 && (
+        <Card className="overflow-hidden">
+          <CardHeader
+            title="Holdings on the statement"
+            subtitle={accountId ? "Compared with the shares your trades in this account add up to" : "Choose the account to compare with your trades"}
+            icon={<Wallet className="size-3.5" />}
+          />
+          <table className="w-full text-sm">
+            <thead>
+              <tr className={tableHead}>
+                <Th>Symbol</Th>
+                <Th right>Statement</Th>
+                <Th right>FinManager</Th>
+              </tr>
+            </thead>
+            <tbody>
+              {preview.positions.map((p) => (
+                <tr key={p.symbol} className="border-b border-border/60 last:border-0">
+                  <td className="px-3 py-2">
+                    <div className="font-medium">{p.held == null ? p.symbol : p.yahoo}</div>
+                    <div className="truncate text-[11px] text-subtle">
+                      {p.name} · {p.currency}
+                    </div>
+                  </td>
+                  <td className="num px-3 py-2 text-right" data-private>
+                    {p.quantity.toLocaleString()}
+                  </td>
+                  <td className="px-3 py-2 text-right">
+                    {p.held == null ? (
+                      <span className="text-xs text-subtle">fund · not tracked</span>
+                    ) : (
+                      <span className={cx("num inline-flex items-center gap-1.5", !p.ok && "text-warn-fg")} data-private>
+                        {p.held.toLocaleString()}
+                        {p.ok ? <CircleCheck className="size-3.5 text-pos-fg" /> : <TriangleAlert className="size-3.5" />}
+                      </span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Card>
+      )}
 
       <Card className="p-5">
         <div className="grid gap-3 md:grid-cols-2">
@@ -715,7 +778,10 @@ export function BrokerImport() {
 }
 
 // ── Recent imports (undo) ─────────────────────────────────────────────────
-const KIND_LABEL = (k: string) => (k === "moneymanager" ? "Money Manager" : k.startsWith("broker:") ? (FORMAT_LABEL[k.slice(7)] ?? "Broker") : k);
+const STATEMENT_LABEL: Record<string, string> = { "uob-card": "UOB card statement", "uob-bank": "UOB account statement" };
+const KIND_LABEL = (k: string) =>
+  k === "moneymanager" ? "Money Manager" : k.startsWith("broker:") ? (FORMAT_LABEL[k.slice(7)] ?? "Broker") : k.startsWith("statement:") ? (STATEMENT_LABEL[k.slice(10)] ?? "Statement") : k;
+const n = (v: unknown) => (typeof v === "number" ? v : 0);
 
 export function RecentImports() {
   const q = useQuery({ queryKey: ["imports"], queryFn: () => api<ImportBatch[]>("/imports") });
@@ -726,7 +792,7 @@ export function RecentImports() {
   if (!list.length) return null;
   return (
     <Card className="overflow-hidden">
-      <CardHeader title="Recent imports" subtitle="Undo removes everything that import added" icon={<History className="size-3.5" />} />
+      <CardHeader title="Recent imports" subtitle="Undo removes what an import added and puts back what it corrected or deleted" icon={<History className="size-3.5" />} />
       <ul>
         {list.map((b) => (
           <li key={b.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/60 px-5 py-2.5 text-sm">
@@ -739,15 +805,19 @@ export function RecentImports() {
               </span>
             </span>
             <span className="text-xs text-muted">
-              {[b.transactions && `${b.transactions} transactions`, b.trades && `${b.trades} trades`, typeof b.summary.feesUpdated === "number" && b.summary.feesUpdated ? `${b.summary.feesUpdated} fees` : ""].filter(Boolean).join(" · ") ||
-                "nothing new"}
+              {(b.kind.startsWith("statement:")
+                ? [n(b.summary.added) && `${n(b.summary.added)} added`, n(b.summary.fixed) && `${n(b.summary.fixed)} corrected`, n(b.summary.removed) && `${n(b.summary.removed)} deleted`]
+                : [b.transactions && `${b.transactions} transactions`, b.trades && `${b.trades} trades`, n(b.summary.feesUpdated) && `${n(b.summary.feesUpdated)} fees`]
+              )
+                .filter(Boolean)
+                .join(" · ") || "nothing new"}
             </span>
             <span className="text-xs text-subtle">{relTime(`${b.createdAt.replace(" ", "T")}Z`)}</span>
             <Button
               size="sm"
               variant="ghost"
               loading={undo.isPending && undo.variables === b.id}
-              onClick={() => confirm(`Undo the import of “${b.filename}”? Everything it added will be removed.`) && undo.mutate(b.id)}
+              onClick={() => confirm(`Undo the import of “${b.filename}”? Everything it added will be removed${b.kind.startsWith("statement:") ? ", and corrected or deleted rows are put back" : ""}.`) && undo.mutate(b.id)}
             >
               <Undo2 className="size-3.5" /> Undo
             </Button>

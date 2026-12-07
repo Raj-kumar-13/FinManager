@@ -250,7 +250,6 @@ export function listPlacements() {
     const interest = p.maturity_value - p.principal;
     return {
       ...p,
-      trackingOnly: !!p.tracking_only,
       interest,
       accrued: p.status === "active" ? accruedOn(p, t) : interest,
       termDays: term,

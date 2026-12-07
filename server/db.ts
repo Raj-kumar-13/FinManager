@@ -13,8 +13,7 @@ db.pragma("busy_timeout = 5000");
  * money out = negative. Liabilities therefore carry negative balances.
  * Security prices/quantities are REAL (fractional shares are common).
  */
-const migrations: string[] = [
-  /* 1 — initial schema */ `
+const SCHEMA = `
   CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
   CREATE TABLE sessions (
@@ -28,13 +27,17 @@ const migrations: string[] = [
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
     institution TEXT,
-    type TEXT NOT NULL CHECK (type IN ('checking','savings','brokerage','retirement','cash','credit_card','loan','property','other')),
+    type TEXT NOT NULL CHECK (type IN ('checking','savings','brokerage','retirement','cash','credit_card','loan','property','fixed_income','other')),
     currency TEXT NOT NULL,
     opening_balance INTEGER NOT NULL DEFAULT 0,
     color TEXT,
     archived INTEGER NOT NULL DEFAULT 0,
     sort INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    statement_day INTEGER CHECK (statement_day BETWEEN 1 AND 31), -- credit cards: day a new billing cycle starts
+    due_day INTEGER CHECK (due_day BETWEEN 1 AND 31),             -- credit cards: payment due day
+    credit_limit INTEGER NOT NULL DEFAULT 0,
+    rewards TEXT                                                  -- credit cards: cashback rules as JSON (services/cashback.ts)
   );
 
   CREATE TABLE categories (
@@ -43,9 +46,29 @@ const migrations: string[] = [
     group_name TEXT NOT NULL DEFAULT 'Other',
     kind TEXT NOT NULL DEFAULT 'expense' CHECK (kind IN ('expense','income')),
     icon TEXT NOT NULL DEFAULT 'circle',
-    budget INTEGER NOT NULL DEFAULT 0,
     sort INTEGER NOT NULL DEFAULT 0,
-    archived INTEGER NOT NULL DEFAULT 0
+    archived INTEGER NOT NULL DEFAULT 0,
+    -- One level of nesting: a category with parent_id is a subcategory (e.g. Travel → Flights).
+    parent_id INTEGER REFERENCES categories(id) ON DELETE SET NULL,
+    -- Expense categories that are really investing (e.g. "Stocks"): counted as invested, not spent.
+    investing INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX categories_parent ON categories(parent_id);
+
+  -- File imports (Money Manager, broker statements) — lets a whole import be undone.
+  CREATE TABLE import_batches (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    filename TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  -- Import rows the user removed in a preview; re-importing the same file skips them silently.
+  CREATE TABLE import_skips (
+    external_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 
   CREATE TABLE transactions (
@@ -59,11 +82,14 @@ const migrations: string[] = [
     kind TEXT NOT NULL CHECK (kind IN ('expense','income','transfer','adjustment')),
     source TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual','email','csv','statement','system')),
     transfer_id TEXT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    import_batch TEXT REFERENCES import_batches(id) ON DELETE SET NULL,
+    external_id TEXT
   );
   CREATE INDEX tx_date ON transactions(date);
   CREATE INDEX tx_account ON transactions(account_id, date);
   CREATE INDEX tx_category ON transactions(category_id, date);
+  CREATE INDEX tx_external ON transactions(external_id);
 
   CREATE TABLE parse_rules (
     id INTEGER PRIMARY KEY,
@@ -130,9 +156,31 @@ const migrations: string[] = [
     price REAL NOT NULL DEFAULT 0,
     fees REAL NOT NULL DEFAULT 0,
     note TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    import_batch TEXT REFERENCES import_batches(id) ON DELETE SET NULL,
+    external_id TEXT
   );
   CREATE INDEX trades_symbol ON trades(account_id, symbol, date);
+  CREATE INDEX trades_external ON trades(external_id);
+
+  -- One row per T-bill / fixed deposit / SSB held inside a 'fixed_income' account.
+  CREATE TABLE placements (
+    id INTEGER PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL DEFAULT 'tbill' CHECK (kind IN ('tbill','fd','ssb','bond','other')),
+    label TEXT NOT NULL DEFAULT '',
+    start_date TEXT NOT NULL,
+    maturity_date TEXT NOT NULL,
+    principal INTEGER NOT NULL,       -- amount paid in (account currency cents)
+    maturity_value INTEGER NOT NULL,  -- amount paid out at maturity
+    rate REAL,                        -- annual yield / rate as entered, informational
+    from_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+    payout_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+    tracking_only INTEGER NOT NULL DEFAULT 0, -- 1 = only remember dates & yield; nothing is booked
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','matured')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX placements_account ON placements(account_id, status);
 
   CREATE TABLE fx_rates (
     currency TEXT PRIMARY KEY,
@@ -154,104 +202,29 @@ const migrations: string[] = [
     value INTEGER NOT NULL,
     cost INTEGER NOT NULL
   );
-  `,
-  /* 2 — credit-card billing cycles, T-bills & deposits, import batches */ `
-  CREATE TABLE accounts_new (
-    id INTEGER PRIMARY KEY,
-    name TEXT NOT NULL,
-    institution TEXT,
-    type TEXT NOT NULL CHECK (type IN ('checking','savings','brokerage','retirement','cash','credit_card','loan','property','fixed_income','other')),
-    currency TEXT NOT NULL,
-    opening_balance INTEGER NOT NULL DEFAULT 0,
-    color TEXT,
-    archived INTEGER NOT NULL DEFAULT 0,
-    sort INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    statement_day INTEGER CHECK (statement_day BETWEEN 1 AND 31), -- credit cards: day the statement closes
-    due_day INTEGER CHECK (due_day BETWEEN 1 AND 31),             -- credit cards: payment due day
-    credit_limit INTEGER NOT NULL DEFAULT 0
-  );
-  INSERT INTO accounts_new(id, name, institution, type, currency, opening_balance, color, archived, sort, created_at)
-    SELECT id, name, institution, type, currency, opening_balance, color, archived, sort, created_at FROM accounts;
-  DROP TABLE accounts;
-  ALTER TABLE accounts_new RENAME TO accounts;
+`;
 
-  -- One row per T-bill / fixed deposit / SSB held inside a 'fixed_income' account.
-  CREATE TABLE placements (
-    id INTEGER PRIMARY KEY,
-    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-    kind TEXT NOT NULL DEFAULT 'tbill' CHECK (kind IN ('tbill','fd','ssb','bond','other')),
-    label TEXT NOT NULL DEFAULT '',
-    start_date TEXT NOT NULL,
-    maturity_date TEXT NOT NULL,
-    principal INTEGER NOT NULL,       -- amount paid in (account currency cents)
-    maturity_value INTEGER NOT NULL,  -- amount paid out at maturity
-    rate REAL,                        -- annual yield / rate as entered, informational
-    from_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
-    payout_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
-    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','matured')),
-    open_transfer_id TEXT,
-    close_transfer_id TEXT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-  );
-  CREATE INDEX placements_account ON placements(account_id, status);
+/**
+ * Bump when SCHEMA changes. There are no in-place upgrades: a database made by a different
+ * version is refused, and you start again with a fresh one.
+ */
+const SCHEMA_VERSION = 1;
 
-  -- File imports (Money Manager, broker statements) — lets a whole import be undone.
-  CREATE TABLE import_batches (
-    id TEXT PRIMARY KEY,
-    kind TEXT NOT NULL,
-    filename TEXT NOT NULL DEFAULT '',
-    summary TEXT NOT NULL DEFAULT '{}',
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-  );
-  ALTER TABLE transactions ADD COLUMN import_batch TEXT REFERENCES import_batches(id) ON DELETE SET NULL;
-  ALTER TABLE transactions ADD COLUMN external_id TEXT;
-  CREATE INDEX tx_external ON transactions(external_id);
-  ALTER TABLE trades ADD COLUMN import_batch TEXT REFERENCES import_batches(id) ON DELETE SET NULL;
-  ALTER TABLE trades ADD COLUMN external_id TEXT;
-  CREATE INDEX trades_external ON trades(external_id);
-  `,
-  /* 3 — subcategories, credit-card cashback rules */ `
-  -- One level of nesting: a category with parent_id is a subcategory (e.g. Travel → Flights).
-  ALTER TABLE categories ADD COLUMN parent_id INTEGER REFERENCES categories(id) ON DELETE SET NULL;
-  CREATE INDEX categories_parent ON categories(parent_id);
-  -- Credit cards: cashback / rewards rules as JSON (see server/services/cashback.ts).
-  ALTER TABLE accounts ADD COLUMN rewards TEXT;
-  -- Import rows the user removed in a preview; re-importing the same file skips them silently.
-  CREATE TABLE import_skips (
-    external_id TEXT PRIMARY KEY,
-    kind TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-  );
-  -- Expense categories that are really investing (e.g. "Stocks" logged in Money Manager):
-  -- kept out of spending and counted as money invested instead.
-  ALTER TABLE categories ADD COLUMN investing INTEGER NOT NULL DEFAULT 0;
-  UPDATE categories SET investing = 1 WHERE kind = 'expense' AND (lower(name) LIKE '%invest%' OR lower(name) LIKE '%stock%' OR lower(name) LIKE '%shares%');
-  `,
-  /* 4 — tracking-only T-bills / deposits */ `
-  ALTER TABLE placements ADD COLUMN tracking_only INTEGER NOT NULL DEFAULT 0;
-  `,
-];
-
-export function migrate() {
+function initSchema() {
   const version = db.pragma("user_version", { simple: true }) as number;
-  if (version >= migrations.length) return;
-  // Table rebuilds (SQLite can't ALTER a CHECK) need FK enforcement off; it is a no-op inside a transaction.
-  db.pragma("foreign_keys = OFF");
-  try {
-    for (let i = version; i < migrations.length; i++) {
-      db.transaction(() => {
-        db.exec(migrations[i]);
-        const broken = db.pragma("foreign_key_check") as unknown[];
-        if (broken.length) throw new Error(`Migration ${i + 1} left ${broken.length} broken foreign keys`);
-        db.pragma(`user_version = ${i + 1}`);
-      })();
-    }
-  } finally {
-    db.pragma("foreign_keys = ON");
-  }
+  if (version === SCHEMA_VERSION) return;
+  const hasTables = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1").get();
+  if (version !== 0 || hasTables)
+    throw new Error(
+      `${path.join(config.dataDir, "finmanager.db")} was created by a different FinManager version (schema ${version}, expected ${SCHEMA_VERSION}). ` +
+        "Move it aside and restart to begin with a fresh database.",
+    );
+  db.transaction(() => {
+    db.exec(SCHEMA);
+    db.pragma(`user_version = ${SCHEMA_VERSION}`);
+  })();
 }
-migrate();
+initSchema();
 
 // ── Settings helpers ──────────────────────────────────────────────────────
 export function getSetting<T>(key: string, fallback: T): T {

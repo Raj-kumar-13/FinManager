@@ -1,10 +1,9 @@
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { ArrowDownRight, ArrowUpRight, ChartLine, History, Pencil, Plus, RefreshCw, Trash2, TriangleAlert } from "lucide-react";
-import { del, patch, post, type Holding, type Trade, type Portfolio as PortfolioData } from "@/lib/api";
+import { del, patch, post, type Holding, type InvestApp, type Trade, type Portfolio as PortfolioData } from "@/lib/api";
 import { useAction, usePerformance, usePortfolio, useTrades } from "@/lib/queries";
 import { useUI } from "@/lib/store";
-import type { InvestAppX } from "@/lib/portfolioTypes";
 import { baseCurrency, currencySymbol, moneyX, pct, priceX, qty, relTime, shortDate } from "@/lib/format";
 import { Badge, Button, Card, CardHeader, Chip, EmptyState, Field, Input, Modal, Money, Segmented, Select, Skeleton, cx } from "@/components/ui";
 import { PerformanceCalendar } from "@/components/PerformanceCalendar";
@@ -21,7 +20,7 @@ export default function Portfolio() {
   const q = usePortfolio();
   const [view, setView] = useState<View>("ticker");
   const [classFilter, setClassFilter] = useState<string | null>(null);
-  const [detail, setDetail] = useState<Holding | null>(null);
+  const [opened, setDetail] = useState<Holding | null>(null);
   const [appFilter, setAppFilter] = useState<number | null>(null);
   const perf = usePerformance();
   const rebuild = useAction(() => post<{ days: number }>("/portfolio/rebuild-history"), { success: "History rebuilt from market prices" });
@@ -30,6 +29,8 @@ export default function Portfolio() {
   });
 
   const p = q.data;
+  // Show the latest numbers for the open holding (editing a trade inside it refetches the portfolio).
+  const detail = opened ? (p?.holdings.find((h) => h.accountId === opened.accountId && h.symbol === opened.symbol) ?? opened) : null;
   const byClass = useMemo(() => {
     const m = new Map<string, number>();
     for (const h of p?.holdings ?? []) m.set(CLASS_LABEL[h.assetClass] ?? h.assetClass, (m.get(CLASS_LABEL[h.assetClass] ?? h.assetClass) ?? 0) + h.valueBase);
@@ -272,7 +273,13 @@ function GroupRows({ label, rows, onOpen, onTrade }: { label: string; rows: Hold
       {rows.map((h) => {
         const day = h.prevClose ? (h.price - h.prevClose) / h.prevClose : null;
         return (
-          <tr key={`${h.accountId}:${h.symbol}`} onClick={() => onOpen(h)} className="group cursor-pointer border-b border-border/60 transition-colors last:border-0 hover:bg-surface-2/70">
+          <tr
+            key={`${h.accountId}:${h.symbol}`}
+            onClick={() => onOpen(h)}
+            tabIndex={0}
+            aria-label={`${h.symbol} — open details`}
+            onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && e.target === e.currentTarget && (e.preventDefault(), onOpen(h))}
+            className="group cursor-pointer focus-visible:outline-2 focus-visible:outline-accent border-b border-border/60 transition-colors last:border-0 hover:bg-surface-2/70">
             <td className="px-4 py-2.5">
               <div className="flex items-center gap-2.5">
                 <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-surface-3 font-mono text-[10px] font-semibold text-muted">{h.symbol.replace(/\..*$/, "").slice(0, 4)}</span>
@@ -473,7 +480,7 @@ function EmptyChart() {
 
 type Breakdown = PortfolioData["totals"];
 
-function AppsTable({ apps, totals, onDeposit }: { apps: InvestAppX[]; totals: Breakdown; onDeposit: (id: number) => void }) {
+function AppsTable({ apps, totals, onDeposit }: { apps: InvestApp[]; totals: Breakdown; onDeposit: (id: number) => void }) {
   if (!apps.length) return <div className="px-5 pb-6 text-sm text-subtle">Add a brokerage account (Net Worth → Add account) and log deposits into it.</div>;
   const maxValue = Math.max(...apps.map((a) => Math.max(a.value, a.deposits)), 1);
   return (
@@ -501,7 +508,7 @@ function AppsTable({ apps, totals, onDeposit }: { apps: InvestAppX[]; totals: Br
                     <div className="text-[11px] text-subtle">
                       {a.institution ? `${a.institution} · ` : ""}
                       {a.currency} account
-                      {a.currency !== baseCurrency() && a.cashNative != null && <span data-private> · {moneyX(a.cashNative, { currency: a.currency })} cash</span>}
+                      {a.currency !== baseCurrency() && <span data-private> · {moneyX(a.cashNative, { currency: a.currency })} cash</span>}
                     </div>
                   </div>
                 </div>
@@ -530,11 +537,9 @@ function AppsTable({ apps, totals, onDeposit }: { apps: InvestAppX[]; totals: Br
                 <div className={cx("num text-[11px]", (a.profitPct ?? 0) > 0 ? "text-pos-fg" : (a.profitPct ?? 0) < 0 ? "text-neg-fg" : "text-subtle")}>{pct(a.profitPct, { sign: true })}</div>
               </td>
               <td className="px-3 py-2.5 text-right">
-                {a.kind === "brokerage" && (
-                  <Button size="sm" variant="ghost" className="opacity-70 group-hover:opacity-100" onClick={() => onDeposit(a.accountId)}>
-                    <Plus className="size-3" /> Deposit
-                  </Button>
-                )}
+                <Button size="sm" variant="ghost" className="opacity-70 group-hover:opacity-100" onClick={() => onDeposit(a.accountId)}>
+                  <Plus className="size-3" /> Deposit
+                </Button>
               </td>
             </tr>
           ))}
@@ -568,21 +573,19 @@ function AppsTable({ apps, totals, onDeposit }: { apps: InvestAppX[]; totals: Br
   );
 }
 
-const PARTS: { key: "unrealized" | "realized" | "dividends" | "interest" | "other"; label: string; hint: string }[] = [
+const PARTS: { key: "unrealized" | "realized" | "dividends" | "other"; label: string; hint: string }[] = [
   { key: "unrealized", label: "Unrealised gains", hint: "Paper gains on what you still hold" },
   { key: "realized", label: "Realised gains", hint: "Locked in when you sold" },
   { key: "dividends", label: "Dividends", hint: "Cash paid out by holdings" },
-  { key: "interest", label: "T-bill & deposit interest", hint: "Received plus accrued so far" },
   { key: "other", label: "FX, fees & cash interest", hint: "Currency moves on cash, broker fees, interest on uninvested cash" },
 ];
 
-function ProfitBreakdown({ b }: { b: Pick<Breakdown, "unrealized" | "realized" | "dividends" | "interest" | "other" | "profit" | "profitPct" | "deposits" | "value"> }) {
-  const parts = PARTS.filter((x) => x.key !== "interest" || b.interest !== 0);
-  const max = Math.max(...parts.map((x) => Math.abs(b[x.key])), 1);
+function ProfitBreakdown({ b }: { b: Pick<Breakdown, "unrealized" | "realized" | "dividends" | "other" | "profit" | "profitPct" | "deposits" | "value"> }) {
+  const max = Math.max(...PARTS.map((x) => Math.abs(b[x.key])), 1);
   return (
     <div>
       <ul className="space-y-3">
-        {parts.map((x) => {
+        {PARTS.map((x) => {
           const v = b[x.key];
           return (
             <li key={x.key}>

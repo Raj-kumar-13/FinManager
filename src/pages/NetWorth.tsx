@@ -5,7 +5,7 @@ import { Archive, Landmark, Pencil, Plus, Scale } from "lucide-react";
 import { del, patch, post, type Account, type AccountType } from "@/lib/api";
 import { useAccounts, useAction, useCards, useMeta, useNetWorth } from "@/lib/queries";
 import { CreditCardTile } from "@/components/CreditCards";
-import { ACCOUNT_TYPE_LABEL, money, monthLabel, parseMoneyInput, relTime, shortDate } from "@/lib/format";
+import { ACCOUNT_TYPE_LABEL, money, monthLabel, ordinal, parseMoneyInput, relTime, shortDate } from "@/lib/format";
 import { Button, Card, CardHeader, DeltaBadge, EmptyState, Field, Input, Modal, Money, Select, Skeleton, cx } from "@/components/ui";
 import { NetWorthStack, Sparkline } from "@/components/charts";
 import { ACCOUNT_ICONS } from "@/components/icons";
@@ -40,6 +40,8 @@ export default function NetWorth() {
   const assets = list.filter((a) => !a.isLiability).reduce((s, a) => s + a.valueBase, 0);
   const liabilities = list.filter((a) => a.isLiability).reduce((s, a) => s + a.valueBase, 0);
   const monthly = nw.data?.monthly ?? [];
+  // Property & other assets get a column only if there are any, so the columns add up to net worth.
+  const hasOther = monthly.some((m) => m.other !== 0);
   const daily = useMemo(() => {
     const d = nw.data?.daily ?? [];
     const step = d.length > 400 ? 7 : d.length > 120 ? 2 : 1;
@@ -142,6 +144,7 @@ export default function NetWorth() {
                   <th className="px-3 py-2 font-medium">Investments</th>
                   <th className="px-3 py-2 font-medium">T-bills &amp; FDs</th>
                   <th className="px-3 py-2 font-medium">Retirement</th>
+                  {hasOther && <th className="px-3 py-2 font-medium">Property &amp; other</th>}
                   <th className="px-3 py-2 font-medium">Cards &amp; loans</th>
                   <th className="px-3 py-2 font-medium">Net worth</th>
                   <th className="px-4 py-2 font-medium">Change</th>
@@ -159,8 +162,9 @@ export default function NetWorth() {
                       </td>
                       <td className="px-3 py-2"><Money cents={m.cash} decimals={0} tone="muted" /></td>
                       <td className="px-3 py-2"><Money cents={m.investments} decimals={0} tone="muted" /></td>
-                      <td className="px-3 py-2"><Money cents={m.fixedIncome ?? 0} decimals={0} tone="muted" /></td>
+                      <td className="px-3 py-2"><Money cents={m.fixedIncome} decimals={0} tone="muted" /></td>
                       <td className="px-3 py-2"><Money cents={m.retirement} decimals={0} tone="muted" /></td>
+                      {hasOther && <td className="px-3 py-2"><Money cents={m.other} decimals={0} tone="muted" /></td>}
                       <td className="px-3 py-2"><Money cents={m.liabilities} decimals={0} tone="muted" /></td>
                       <td className="px-3 py-2 font-semibold"><Money cents={m.net} decimals={0} /></td>
                       <td className="px-4 py-2">{change != null ? <Money cents={change} sign tone="auto" decimals={0} /> : <span className="text-subtle">—</span>}</td>
@@ -349,7 +353,7 @@ function AccountForm({ account, onDone }: { account?: Account; onDone: () => voi
       </div>
       {type === "credit_card" && (
         <div className="grid grid-cols-3 gap-3">
-          <Field label="New cycle starts on" hint={statementDay ? `Cycle runs ${statementDay}th → ${Number(statementDay) <= 1 ? "end of month" : `${Number(statementDay) - 1}th next month`}` : "Day after the statement date"}>
+          <Field label="New cycle starts on" hint={statementDay ? `Cycle runs ${ordinal(Number(statementDay))} → ${Number(statementDay) <= 1 ? "end of month" : `${ordinal(Number(statementDay) - 1)} next month`}` : "Day after the statement date"}>
             <Select value={statementDay} onChange={(e) => setStatementDay(e.target.value)}>
               <option value="">—</option>
               {DAYS.map((d) => (

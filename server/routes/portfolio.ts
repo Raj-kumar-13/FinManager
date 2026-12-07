@@ -86,17 +86,12 @@ portfolio.get("/portfolio", (c) => {
     agg.dividends += toBase(Math.round(h.dividends * 100), cur, fx);
     holdingsAgg.set(h.accountId, agg);
   }
-  // T-bills / deposits: money locked in active placements counts as "holdings", leftovers as cash.
-  const placed = new Map(
-    (db.prepare("SELECT account_id, SUM(principal) p FROM placements WHERE status = 'active' AND tracking_only = 0 GROUP BY account_id").all() as { account_id: number; p: number }[]).map((r) => [r.account_id, r.p]),
-  );
+  // Brokerage accounts (and any account with trades). T-bills & deposits are shown separately, not here.
   const apps = accountValues()
     .filter((a) => a.isInvestment)
     .map((a) => {
-      const fixed = a.type === "fixed_income";
       const profit = a.valueBase - a.netDeposits;
-      const g = { ...(holdingsAgg.get(a.id) ?? { unrealized: 0, realized: 0, dividends: 0 }), interest: fixed ? profit : 0 };
-      const holdingsValue = fixed ? toBase((placed.get(a.id) ?? 0) + a.accrued, a.currency, fx) : a.holdingsValue;
+      const g = holdingsAgg.get(a.id) ?? { unrealized: 0, realized: 0, dividends: 0 };
       return {
         accountId: a.id,
         name: a.name,
@@ -104,20 +99,19 @@ portfolio.get("/portfolio", (c) => {
         currency: a.currency,
         color: a.color,
         deposits: a.netDeposits,
-        kind: fixed ? ("fixed_income" as const) : ("brokerage" as const),
-        cash: a.valueBase - holdingsValue,
-        cashNative: fixed ? null : a.cashBalance, // in the account's own currency
-        holdings: holdingsValue,
+        cash: a.valueBase - a.holdingsValue,
+        cashNative: a.cashBalance, // in the account's own currency
+        holdings: a.holdingsValue,
         value: a.valueBase,
         profit,
         profitPct: a.netDeposits > 0 ? profit / a.netDeposits : null,
         ...g,
-        other: profit - g.unrealized - g.realized - g.dividends - g.interest,
+        other: profit - g.unrealized - g.realized - g.dividends,
       };
     });
   const totals = apps.reduce(
-    (t, a) => ({ deposits: t.deposits + a.deposits, cash: t.cash + a.cash, value: t.value + a.value, profit: t.profit + a.profit, unrealized: t.unrealized + a.unrealized, realized: t.realized + a.realized, dividends: t.dividends + a.dividends, interest: t.interest + a.interest, other: t.other + a.other }),
-    { deposits: 0, cash: 0, value: 0, profit: 0, unrealized: 0, realized: 0, dividends: 0, interest: 0, other: 0 },
+    (t, a) => ({ deposits: t.deposits + a.deposits, cash: t.cash + a.cash, value: t.value + a.value, profit: t.profit + a.profit, unrealized: t.unrealized + a.unrealized, realized: t.realized + a.realized, dividends: t.dividends + a.dividends, other: t.other + a.other }),
+    { deposits: 0, cash: 0, value: 0, profit: 0, unrealized: 0, realized: 0, dividends: 0, other: 0 },
   );
   return c.json({
     apps,
@@ -196,7 +190,7 @@ async function ensureSecurity(t: TradeInput) {
     db.prepare("INSERT INTO securities(symbol, name, asset_class, currency, price, prev_close, price_at, manual_price) VALUES (?, ?, ?, ?, ?, ?, datetime('now'), ?)").run(
       t.symbol,
       name,
-      t.assetClass ?? (/\.SI$/.test(t.symbol) ? "equity" : "equity"),
+      t.assetClass ?? ("equity"),
       currency.toUpperCase(),
       price ?? t.price,
       prev,
@@ -259,7 +253,18 @@ portfolio.patch("/trades/:id", async (c) => {
 
 portfolio.delete("/trades/:id", (c) => {
   const id = idParam(c);
-  const row = db.prepare("SELECT date FROM trades WHERE id = ?").get(id) as { date: string } | undefined;
+  const row = db.prepare("SELECT date, account_id, symbol, type FROM trades WHERE id = ?").get(id) as { date: string; account_id: number; symbol: string; type: string } | undefined;
+  // Removing a buy mustn't leave a later sale selling shares you no longer had.
+  if (row?.type === "buy") {
+    const rest = db
+      .prepare("SELECT date, type, quantity FROM trades WHERE account_id = ? AND symbol = ? AND type != 'dividend' AND id != ? ORDER BY date, id")
+      .all(row.account_id, row.symbol, id) as { date: string; type: string; quantity: number }[];
+    let held = 0;
+    for (const x of rest) {
+      held += x.type === "buy" ? x.quantity : -x.quantity;
+      if (held < -1e-9) throw new HttpError(400, `Delete the ${row.symbol} sale on ${x.date} first — it sells shares this buy provided`);
+    }
+  }
   db.prepare("DELETE FROM trades WHERE id = ?").run(id);
   if (row) scheduleRebuild(row.date);
   takeSnapshot();

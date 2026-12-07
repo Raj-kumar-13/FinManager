@@ -1,6 +1,6 @@
 import { db, getSetting } from "../db.js";
 import { config } from "../config.js";
-import { findDuplicate, guessCategory, learnMerchant, today } from "./ledger.js";
+import { findDuplicate, fxRates, guessCategory, learnMerchant, today } from "./ledger.js";
 import { parseEmail, type EmailInput } from "./parser.js";
 
 export interface NewInboxItem {
@@ -86,12 +86,26 @@ export function approveInboxItem(id: number, o: ApproveOverrides) {
     if (!accountId) throw new HttpError(400, "Choose an account first");
     const categoryId = o.categoryId !== undefined ? o.categoryId : item.category_id;
     const merchant = o.merchant ?? item.merchant;
+    const acct = db.prepare("SELECT type, currency FROM accounts WHERE id = ?").get(accountId) as { type: string; currency: string } | undefined;
+    if (!acct) throw new HttpError(400, "Account not found");
+    // An alert in another currency (USD 100 on an SGD card) is booked in the account's currency at today's rate,
+    // unless the amount was typed in by hand.
+    let booked = amount;
+    let note = o.note ?? "";
+    if (o.amount === undefined && item.currency && item.currency !== acct.currency) {
+      const fx = fxRates();
+      booked = Math.round((amount * (fx[item.currency] ?? 1)) / (fx[acct.currency] ?? 1));
+      note ||= `${item.currency} ${(Math.abs(amount) / 100).toFixed(2)} at today's rate`;
+    }
+    // Money in on a card, or under a spending category, is a refund (reduces spending), not income.
+    const cat = categoryId ? (db.prepare("SELECT kind FROM categories WHERE id = ?").get(categoryId) as { kind: string } | undefined) : undefined;
+    const kind = booked < 0 ? "expense" : cat ? (cat.kind === "income" ? "income" : "expense") : acct.type === "credit_card" ? "expense" : "income";
     const info = db
       .prepare(
         `INSERT INTO transactions(date, account_id, amount, category_id, merchant, note, kind, source)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(o.date ?? item.date ?? today(), accountId, amount, categoryId, merchant, o.note ?? "", amount < 0 ? "expense" : "income", item.source === "email" ? "email" : item.source);
+      .run(o.date ?? item.date ?? today(), accountId, booked, categoryId, merchant, note, kind, item.source === "email" ? "email" : item.source);
     const txId = Number(info.lastInsertRowid);
     db.prepare("UPDATE inbox_items SET status = 'approved', transaction_id = ?, category_id = ?, account_id = ? WHERE id = ?").run(txId, categoryId, accountId, id);
     if (categoryId) learnMerchant(merchant, categoryId);

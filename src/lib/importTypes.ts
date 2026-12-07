@@ -67,7 +67,14 @@ export interface MMCommitResult {
   createdCategories: number[];
 }
 
-export type BrokerFormat = "ibkr-activity" | "ibkr-flex" | "moomoo" | "generic";
+export type BrokerFormat = "ibkr-activity" | "ibkr-flex" | "moomoo" | "generic" | "moomoo-statement";
+
+/** A statement's own consistency check: its rows add up to the totals printed on it. */
+export interface StatementCheck {
+  label: string;
+  ok: boolean;
+  detail: string;
+}
 export type BrokerRecord =
   | { kind: "trade"; date: string; symbol: string; name: string; market: string; currency: string; side: "buy" | "sell"; quantity: number; price: number; fees: number }
   | { kind: "dividend"; date: string; symbol: string; name: string; market: string; currency: string; amount: number; tax: number }
@@ -91,6 +98,10 @@ export interface BrokerPreview {
   dateRange: { from: string; to: string } | null;
   symbols: { raw: string; suggested: string; name: string; currency: string; count: number; known: boolean }[];
   rows: BrokerRow[];
+  /** moomoo statement PDFs: totals checks and ending holdings vs your trades (`held` null = fund, not tracked). */
+  checks: StatementCheck[];
+  positions: { symbol: string; yahoo: string; name: string; currency: string; quantity: number; held: number | null; ok: boolean }[];
+  period: { from: string; to: string } | null;
 }
 export interface BrokerCommitResult {
   batchId: string;
@@ -104,10 +115,67 @@ export interface BrokerCommitResult {
 
 export interface ImportBatch {
   id: string;
-  kind: string; // "moneymanager" | "broker:<format>"
+  kind: string; // "moneymanager" | "broker:<format>" | "statement:<format>"
   filename: string;
   createdAt: string;
   transactions: number;
   trades: number;
   summary: Record<string, unknown> & { from?: string | null };
+}
+
+// ── Bank / card statement reconcile (/api/import/statement/*) ─────────────
+export type StatementStatus = "new" | "matched" | "fix" | "skipped";
+export interface StatementRowPreview {
+  id: string;
+  date: string;
+  postDate: string | null;
+  description: string;
+  merchant: string;
+  note: string;
+  amount: number;
+  /** new = missing from FinManager · matched = already there · fix = there with another date/amount · skipped = left out in an earlier import */
+  status: StatementStatus;
+  match: { id: number; date: string; amount: number; merchant: string } | null;
+  fix: { date?: string; amount?: number } | null;
+  /** Added as a transfer: paired with a row on `accountName`, or one-sided (null) for a card payment from an untracked bank. */
+  transfer: { accountName: string | null; merchant: string } | null;
+  category: string | null;
+  /** Change to the balance on the statement date when this row is applied. */
+  effect: number;
+}
+export interface StatementMissing {
+  id: number;
+  date: string;
+  amount: number;
+  merchant: string;
+  note: string;
+  kind: string;
+  /** Cards: dated in the last days of the cycle — probably posts on the next statement. */
+  recent: boolean;
+  transfer: boolean;
+}
+export interface StatementPreview {
+  recognized: true;
+  format: "uob-card" | "uob-bank";
+  institution: string;
+  filename: string;
+  period: { from: string; to: string };
+  sections: { key: string; label: string; currency: string; rows: number }[];
+  section: string;
+  accountId: number | null;
+  checks: StatementCheck[];
+  statementBalance: number | null;
+  ledgerBalance: number | null;
+  rows: StatementRowPreview[];
+  missing: StatementMissing[];
+}
+export type StatementPreviewResponse = StatementPreview | { recognized: false; broker: boolean };
+export interface StatementCommitResult {
+  batchId: string;
+  added: number;
+  fixed: number;
+  matched: number;
+  linked: number;
+  removed: number;
+  left: number;
 }

@@ -168,7 +168,6 @@ export function accountValues(opts: { includeArchived?: boolean } = {}) {
     };
   });
 }
-export type AccountValue = ReturnType<typeof accountValues>[number];
 
 /**
  * Cash effect of trades per account, in BASE cents (buys spend cash, sells & dividends add it).
@@ -233,7 +232,7 @@ export const FLOW_ROW = `t.kind IN ('income','expense') AND NOT ${ON_INVEST_ACCO
 export const INVEST_ROW = `(${ON_INVEST_ACCOUNT} OR ${TRANSFER_WITH_INVEST} OR (t.kind = 'expense' AND ${IN_INVEST_CATEGORY}))`;
 
 /**
- * Net money put into investments over a range (base cents): transfers into broker / T-bill
+ * Net money put into investments over a range (base cents): transfers into brokerage
  * accounts from anywhere that isn't itself an investment account (withdrawals subtract), plus
  * expenses logged under investing categories. Moves between two investment accounts don't count.
  */

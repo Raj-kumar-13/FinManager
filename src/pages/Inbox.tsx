@@ -9,6 +9,8 @@ import { Badge, Button, Card, CardHeader, Chip, EmptyState, Field, Input, Kbd, M
 import { InboxReviewCard, confidenceInfo } from "@/components/InboxItems";
 import { SOURCE_META } from "@/components/icons";
 import { BrokerImport, MoneyManagerImport, RecentImports } from "@/components/FileImport";
+import { StatementReconcile, previewStatement } from "@/components/StatementImport";
+import type { StatementPreview } from "@/lib/importTypes";
 
 type Tab = "review" | "import" | "rules";
 
@@ -41,6 +43,8 @@ export default function InboxPage() {
 function Review() {
   const [status, setStatus] = useState<"pending" | "approved" | "dismissed">("pending");
   const q = useInbox(status);
+  // Un-approving changes the ledger and the pending badge too, so refresh everything (useAction does).
+  const undo = useAction((id: number) => post(`/inbox/${id}/undo`), { success: "Moved back to pending" });
   const items = q.data ?? [];
   const [active, setActive] = useState(0);
   const refs = useRef<(HTMLDivElement | null)[]>([]);
@@ -120,11 +124,7 @@ function Review() {
                   <Button
                     size="sm"
                     variant="ghost"
-                    onClick={async () => {
-                      await post(`/inbox/${it.id}/undo`);
-                      q.refetch();
-                      toast("Moved back to pending");
-                    }}
+                    onClick={() => undo.mutate(it.id)}
                   >
                     Undo
                   </Button>
@@ -160,7 +160,7 @@ function ImportPanel() {
       {src === "bank" && <BankImport />}
       {src === "moneymanager" && <MoneyManagerImport />}
       {src === "broker" && <BrokerImport />}
-      {src !== "bank" && <RecentImports />}
+      <RecentImports />
     </div>
   );
 }
@@ -172,20 +172,30 @@ function BankImport() {
   const [drag, setDrag] = useState(false);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{ staged: number; duplicates: number; skipped: number; file: string } | null>(null);
+  const [statement, setStatement] = useState<{ file: File; preview: StatementPreview } | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const [, setParams] = useSearchParams();
 
   const upload = async (file: File) => {
-    if (!accountId) return toast.error("Choose which account this statement is for first");
     const kind = /\.pdf$/i.test(file.name) ? "pdf" : /\.(csv|txt)$/i.test(file.name) ? "csv" : null;
     if (!kind) return toast.error("Use a .csv or .pdf file");
-    if (kind === "pdf" && !meta?.ai.enabled) return toast.error("PDF parsing needs the local AI (Ollama). Export a CSV from your bank instead.");
-    const fd = new FormData();
-    fd.append("file", file);
-    fd.append("accountId", String(accountId));
     setBusy(true);
     setResult(null);
     try {
+      // Statements we know the layout of are read exactly and reconciled against the ledger.
+      if (kind === "pdf") {
+        const p = await previewStatement(file, accountId ? { accountId: String(accountId) } : {});
+        if (p.recognized) return setStatement({ file, preview: p });
+        if (p.broker) {
+          toast.info("That's a moomoo statement — import it under Broker.");
+          return setParams({ tab: "import", src: "broker" }, { replace: true });
+        }
+      }
+      if (!accountId) return toast.error("Choose which account this statement is for first");
+      if (kind === "pdf" && !meta?.ai.enabled) return toast.error("This PDF layout isn't built in, and reading other PDFs needs the local AI (Ollama). Export a CSV from your bank instead.");
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("accountId", String(accountId));
       const r = await api<{ staged: number; duplicates: number; skipped: number }>(`/import/${kind}`, { method: "POST", body: fd });
       setResult({ ...r, file: file.name });
       window.dispatchEvent(new Event("fm:refresh"));
@@ -196,12 +206,16 @@ function BankImport() {
     }
   };
 
+  if (statement) return <StatementReconcile key={statement.file.name + statement.file.lastModified} file={statement.file} initial={statement.preview} onDone={() => setStatement(null)} />;
+
   return (
     <div className="grid gap-4 md:gap-5 lg:grid-cols-[1.4fr_1fr]">
       <Card className="p-5">
         <h2 className="mb-1 text-base font-semibold">Drop a bank or credit-card statement</h2>
-        <p className="mb-4 text-sm text-muted">Fills the gaps email alerts miss. Everything is de-duplicated against your ledger and staged in the review queue — nothing hits your books unapproved.</p>
-        <Field label="Statement belongs to" className="mb-4">
+        <p className="mb-4 text-sm text-muted">
+          UOB card and account PDFs are checked line by line against your ledger: missing rows are added, wrong dates or amounts corrected, extras flagged. Other statements are de-duplicated and staged in the review queue.
+        </p>
+        <Field label="Statement belongs to (optional for UOB PDFs)" className="mb-4">
           <Select value={accountId} onChange={(e) => setAccountId(e.target.value ? Number(e.target.value) : "")}>
             <option value="">Choose account…</option>
             {accounts.map((a) => (
@@ -228,13 +242,13 @@ function BankImport() {
           className={cx(
             "grid cursor-pointer place-items-center rounded-2xl border-2 border-dashed px-6 py-12 text-center transition-colors",
             drag ? "border-accent bg-accent/10" : "border-border-strong hover:border-accent/60 hover:bg-surface-2",
-            !accountId && "opacity-60",
+
           )}
         >
           <div>
             <FileUp className={cx("mx-auto mb-3 size-8", busy ? "animate-pulse text-accent-fg" : "text-subtle")} />
             <div className="text-sm font-medium">{busy ? "Reading statement…" : "Drag & drop, or click to choose"}</div>
-            <div className="mt-1 text-xs text-subtle">CSV (any bank format) · PDF {meta?.ai.enabled ? "via local AI" : "(needs Ollama)"} · max 15 MB</div>
+            <div className="mt-1 text-xs text-subtle">UOB card / account PDF · CSV (any bank) · other PDFs {meta?.ai.enabled ? "via local AI" : "need Ollama"} · max 15 MB</div>
           </div>
           <input ref={input} type="file" accept=".csv,.txt,.pdf" hidden onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])} />
         </div>
@@ -257,15 +271,18 @@ function BankImport() {
         <ol className="space-y-3 text-muted">
           <li className="flex gap-3">
             <Step n={1} />
-            <span>CSV columns (date, description, amount or debit/credit) are detected automatically. PDFs are read by your local model — nothing is uploaded anywhere.</span>
+            <span>
+              UOB credit-card and account statements are read exactly, and their totals are checked against the PDF. You review what gets added, corrected or deleted; one click undoes it. Other PDFs are read by your local model, CSV columns are
+              detected automatically — nothing leaves your server.
+            </span>
           </li>
           <li className="flex gap-3">
             <Step n={2} />
-            <span>Anything matching an existing transaction (same account, amount, ±3 days) is skipped.</span>
+            <span>Rows already in your ledger (same amount, same or nearby day) are matched, not duplicated. Card payments and transfers pair with the other account's row.</span>
           </li>
           <li className="flex gap-3">
             <Step n={3} />
-            <span>The rest lands in the review queue with a guessed category, learned from your past choices.</span>
+            <span>New rows get a category guessed from your past choices. After applying, the account balance should match the statement's.</span>
           </li>
         </ol>
       </Card>
@@ -376,7 +393,7 @@ Authorization: Bearer $INGEST_TOKEN
                       <div className="font-medium">{r.name}</div>
                       <div className="text-xs text-subtle">
                         {r.direction === "debit" ? "Money out" : "Money in"}
-                        {r.last_hit_at ? ` · last match ${relTime(r.last_hit_at + "Z")}` : " · never matched"}
+                        {r.last_hit_at ? ` · last match ${relTime(r.last_hit_at.replace(" ", "T") + "Z")}` : " · never matched"}
                       </div>
                     </td>
                     <td className="px-3 py-2.5 font-mono text-xs text-muted">{r.sender || "any"}</td>

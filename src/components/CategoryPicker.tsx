@@ -15,7 +15,6 @@ export function categoryTree(categories: Category[], kind?: "expense" | "income"
     .map((c) => ({ ...c, children: (subs.get(c.id) ?? []).sort((a, b) => (b.uses ?? 0) - (a.uses ?? 0)), total: uses(c) }))
     .sort((a, b) => b.total - a.total);
 }
-export type CategoryNode = ReturnType<typeof categoryTree>[number];
 
 /** "Travel › Flights" for a subcategory, "Travel" for a top-level one. */
 export function categoryLabel(categories: Category[], id: number | null | undefined) {
