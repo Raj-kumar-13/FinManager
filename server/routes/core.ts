@@ -26,6 +26,7 @@ import {
 } from "../services/ledger.js";
 import { HttpError } from "../services/inbox.js";
 import { refreshPrices } from "../services/prices.js";
+import { historyChanged } from "../services/history.js";
 import { imapStatus } from "../services/imap.js";
 import { ollamaEnabled } from "../services/ollama.js";
 import { body, idParam, zCents, zCurrency, zDate } from "./util.js";
@@ -214,6 +215,8 @@ core.patch("/accounts/:id", async (c) => {
   if (a.creditLimit !== undefined) fields.credit_limit = a.creditLimit ?? 0;
   const keys = Object.keys(fields);
   if (keys.length) db.prepare(`UPDATE accounts SET ${keys.map((k) => `${k} = @${k}`).join(", ")} WHERE id = @id`).run({ ...fields, id });
+  // Archived accounts are left out of net worth on every day, not just today.
+  if (a.archived !== undefined) historyChanged();
   return c.json({ ok: true });
 });
 
@@ -223,6 +226,7 @@ core.delete("/accounts/:id", (c) => {
   // Never silently destroy history: accounts with activity are archived instead.
   if (used.n) db.prepare("UPDATE accounts SET archived = 1 WHERE id = ?").run(id);
   else db.prepare("DELETE FROM accounts WHERE id = ?").run(id);
+  if (used.n) historyChanged();
   return c.json({ ok: true, archived: used.n > 0 });
 });
 
@@ -240,6 +244,7 @@ core.post("/accounts/:id/reconcile", async (c) => {
     id,
     diff,
   );
+  historyChanged(date);
   return c.json({ adjusted: diff });
 });
 
@@ -411,6 +416,7 @@ core.post("/transactions", async (c) => {
     const tid = crypto.randomUUID();
     const amount = t.external === "from" ? t.amount : -t.amount; // from outside → money in
     const info = ins.run(t.date, t.accountId, amount, null, t.merchant || (amount > 0 ? "Deposit" : "Withdrawal"), t.note, "transfer", tid);
+    historyChanged(t.date);
     return c.json({ ids: [Number(info.lastInsertRowid)] }, 201);
   }
   if (t.kind === "transfer") {
@@ -421,12 +427,14 @@ core.post("/transactions", async (c) => {
       Number(ins.run(t.date, t.accountId, -t.amount, null, label, t.note, "transfer", tid).lastInsertRowid),
       Number(ins.run(t.date, t.toAccountId!, t.toAmount ?? t.amount, null, label, t.note, "transfer", tid).lastInsertRowid),
     ])();
+    historyChanged(t.date);
     return c.json({ ids }, 201);
   }
   const amount = t.kind === "expense" ? -t.amount : t.amount;
   // No description typed → use the category's name, so the ledger reads "Groceries" rather than a blank row.
   const info = ins.run(t.date, t.accountId, amount, t.categoryId ?? null, t.merchant || categoryName(t.categoryId), t.note, t.kind, null);
   if (t.categoryId && t.merchant) learnMerchant(t.merchant, t.categoryId);
+  historyChanged(t.date);
   return c.json({ ids: [Number(info.lastInsertRowid)] }, 201);
 });
 
@@ -443,7 +451,7 @@ core.patch("/transactions/:id", async (c) => {
       accountId: z.number().int().positive().optional(),
     }),
   );
-  const cur = db.prepare("SELECT * FROM transactions WHERE id = ?").get(id) as { merchant: string; kind: string; category_id: number | null; transfer_id: string | null } | undefined;
+  const cur = db.prepare("SELECT * FROM transactions WHERE id = ?").get(id) as { date: string; merchant: string; kind: string; category_id: number | null; transfer_id: string | null } | undefined;
   if (!cur) throw new HttpError(404, "Transaction not found");
   // A transfer has two legs; changing one side's amount/account would unbalance it.
   if (cur.kind === "transfer" && (p.amount !== undefined || p.accountId !== undefined)) throw new HttpError(400, "Delete and re-create a transfer to change its amount or accounts");
@@ -458,6 +466,8 @@ core.patch("/transactions/:id", async (c) => {
     if (p.date && cur.transfer_id) db.prepare("UPDATE transactions SET date = ? WHERE transfer_id = ?").run(p.date, cur.transfer_id);
   })();
   if (p.categoryId && (p.merchant || (p.merchant === undefined && cur.merchant))) learnMerchant(p.merchant || cur.merchant, p.categoryId);
+  // Moving a row to another day, account or amount changes every balance from the earlier of the two dates.
+  if (p.date !== undefined || p.amount !== undefined || p.accountId !== undefined) historyChanged(cur.date, p.date);
   return c.json({ ok: true });
 });
 
@@ -493,6 +503,7 @@ core.post("/transactions/:id/to-transfer", async (c) => {
       tid,
     );
   })();
+  historyChanged(cur.date);
   return c.json({ ok: true });
 });
 
@@ -504,6 +515,7 @@ core.delete("/transactions/:id", (c) => {
   db.transaction(() => {
     for (const r of rows) db.prepare("DELETE FROM transactions WHERE id = ?").run(r.id);
   })();
+  historyChanged(...rows.map((r) => r.date as string));
   return c.json({ deleted: rows }); // returned so the client can offer Undo
 });
 
@@ -534,6 +546,7 @@ core.post("/transactions/restore", async (c) => {
   db.transaction(() => {
     for (const r of rows) ins.run(r);
   })();
+  historyChanged(...rows.map((r) => r.date));
   return c.json({ ok: true });
 });
 
@@ -660,5 +673,12 @@ core.get("/analytics/monthly", (c) => {
         .prepare("SELECT s.date, SUM(s.value) value FROM snapshots s JOIN accounts a ON a.id = s.account_id WHERE a.type IN ('checking','savings','cash') GROUP BY s.date ORDER BY s.date")
         .all() as { date: string; value: number }[]);
   const balances = balRows.filter((d, i) => i === balRows.length - 1 || balRows[i + 1].date.slice(0, 7) !== d.date.slice(0, 7)).map((d) => ({ month: d.date.slice(0, 7), balance: d.value }));
-  return c.json({ months: [...months.values()], categories, balances });
+  // Where the ledger starts (any kind of row, e.g. an opening deposit or reconciliation), so years without
+  // income or spending can still be browsed.
+  const first = (
+    scope.acc
+      ? db.prepare("SELECT MIN(date) d FROM transactions WHERE account_id = ?").get(scope.acc)
+      : db.prepare("SELECT MIN(t.date) d FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE a.archived = 0").get()
+  ) as { d: string | null };
+  return c.json({ months: [...months.values()], categories, balances, firstMonth: first.d?.slice(0, 7) ?? null });
 });

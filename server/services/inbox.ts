@@ -2,6 +2,7 @@ import { db, getSetting } from "../db.js";
 import { config } from "../config.js";
 import { findDuplicate, fxRates, guessCategory, learnMerchant, today } from "./ledger.js";
 import { parseEmail, type EmailInput } from "./parser.js";
+import { historyChanged } from "./history.js";
 
 export interface NewInboxItem {
   source: "email" | "csv" | "statement";
@@ -76,7 +77,7 @@ export interface ApproveOverrides {
 }
 
 export function approveInboxItem(id: number, o: ApproveOverrides) {
-  return db.transaction(() => {
+  const txId = db.transaction(() => {
     const item = db.prepare("SELECT * FROM inbox_items WHERE id = ?").get(id) as any;
     if (!item) throw new HttpError(404, "Inbox item not found");
     if (item.status !== "pending") throw new HttpError(409, `Item already ${item.status}`);
@@ -111,6 +112,8 @@ export function approveInboxItem(id: number, o: ApproveOverrides) {
     if (categoryId) learnMerchant(merchant, categoryId);
     return txId;
   })();
+  historyChanged((db.prepare("SELECT date FROM transactions WHERE id = ?").get(txId) as { date: string }).date);
+  return txId;
 }
 
 export function dismissInboxItem(id: number) {
@@ -120,15 +123,18 @@ export function dismissInboxItem(id: number) {
 
 /** Reverses approve/dismiss — powers the "Undo" toast. */
 export function undoInboxItem(id: number) {
-  db.transaction(() => {
+  const date = db.transaction(() => {
     const item = db.prepare("SELECT status, transaction_id FROM inbox_items WHERE id = ?").get(id) as { status: string; transaction_id: number | null } | undefined;
     if (!item) throw new HttpError(404, "Inbox item not found");
     if (item.status === "pending") return;
     // The ledger entry was deleted separately — re-queuing would risk a double booking.
     if (item.status === "approved" && !item.transaction_id) throw new HttpError(409, "Its transaction was already deleted from the ledger");
+    const tx = item.transaction_id ? (db.prepare("SELECT date FROM transactions WHERE id = ?").get(item.transaction_id) as { date: string } | undefined) : undefined;
     if (item.transaction_id) db.prepare("DELETE FROM transactions WHERE id = ?").run(item.transaction_id);
     db.prepare("UPDATE inbox_items SET status = 'pending', transaction_id = NULL WHERE id = ?").run(id);
+    return tx?.date ?? null;
   })();
+  if (date) historyChanged(date);
 }
 
 export async function ingestEmail(email: EmailInput) {

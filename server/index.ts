@@ -1,5 +1,6 @@
 import { ollamaStatus } from "./services/ollama.js";
 import { Hono } from "hono";
+import { historyChanged } from "./services/history.js";
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { secureHeaders } from "hono/secure-headers";
@@ -144,6 +145,8 @@ if (imapEnabled()) every(config.imap.pollMinutes, "imap", pollImap);
 
 serve({ fetch: app.fetch, port: config.port }, (info) => {
   console.log(`FinManager listening on http://localhost:${info.port}  (data: ${config.dataDir})`);
+  // Rebuild the daily history once per start, so it always reflects the ledger as it is now (backdated edits included).
+  historyChanged();
   // Say up front whether the AI is usable, with the reason if not (shows in `docker logs finmanager`).
   if (config.ollama.url)
     void ollamaStatus().then((st) =>

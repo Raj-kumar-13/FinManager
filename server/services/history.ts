@@ -223,6 +223,15 @@ async function doRebuild(): Promise<RebuildResult> {
   return { days: days.length, symbols: secs.length, failed };
 }
 
+/**
+ * A ledger change that may touch past days (a backdated transaction, an edited date, a deletion): rebuild the
+ * daily history in the background. Pass the dates involved; none = everything (e.g. an account archived).
+ */
+export function historyChanged(...dates: (string | null | undefined)[]) {
+  const d = dates.filter((x): x is string => !!x).sort()[0] ?? historyStart();
+  if (d) scheduleRebuild(d);
+}
+
 /** Past-dated changes (backdated trades, imports, T-bills) alter history — rebuild it in the background. */
 let rebuildTimer: NodeJS.Timeout | null = null;
 export function scheduleRebuild(date: string) {

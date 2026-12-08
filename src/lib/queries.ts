@@ -49,7 +49,7 @@ export const useAnalytics = (accountId?: number, day?: number, enabled = true) =
       if (accountId) qs.set("accountId", String(accountId));
       if (day) qs.set("day", String(day));
       const s = qs.toString();
-      return api<{ months: AnalyticsMonth[]; categories: AnalyticsCategory[]; balances?: { month: string; balance: number }[] }>(`/analytics/monthly${s ? `?${s}` : ""}`);
+      return api<{ months: AnalyticsMonth[]; categories: AnalyticsCategory[]; balances?: { month: string; balance: number }[]; firstMonth?: string | null }>(`/analytics/monthly${s ? `?${s}` : ""}`);
     },
     placeholderData: keepPreviousData,
     enabled,

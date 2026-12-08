@@ -94,8 +94,10 @@ export default function Cashflow() {
       )}
       {view === "transactions" && <TransactionsView key={accountId ?? "all"} accountId={accountId} months={months} categories={categories} incomeCats={incomeCats} loading={analytics.isLoading} />}
       {view === "calendar" && <CalendarView accountId={accountId} />}
-      {view === "monthly" && <MonthlyView months={months} categories={categories} incomeCats={incomeCats} loading={analytics.isLoading} balances={analytics.data?.balances} account={account} />}
-      {view === "yearly" && <YearlyView months={months} categories={categories} incomeCats={incomeCats} loading={analytics.isLoading} account={account} />}
+      {view === "monthly" && (
+        <MonthlyView months={months} categories={categories} incomeCats={incomeCats} loading={analytics.isLoading} balances={analytics.data?.balances} account={account} firstMonth={analytics.data?.firstMonth} />
+      )}
+      {view === "yearly" && <YearlyView months={months} categories={categories} incomeCats={incomeCats} loading={analytics.isLoading} account={account} firstMonth={analytics.data?.firstMonth} />}
     </div>
   );
 }
@@ -498,11 +500,20 @@ function YearNav({ year, setYear, min, max }: { year: number; setYear: (y: numbe
   );
 }
 
-function MonthlyView({ months, categories, incomeCats, loading, balances, account }: ViewProps & { balances?: { month: string; balance: number }[]; account?: Account }) {
+function MonthlyView({
+  months,
+  categories,
+  incomeCats,
+  loading,
+  balances,
+  account,
+  firstMonth,
+}: ViewProps & { balances?: { month: string; balance: number }[]; account?: Account; firstMonth?: string | null }) {
   const { month, setMonth } = useUI();
   const today = localToday();
   const thisYear = Number(today.slice(0, 4));
-  const minYear = months.length ? Number(months[0].month.slice(0, 4)) : thisYear;
+  // From the first ledger row (even an opening deposit or reconciliation), not just the first income / spending.
+  const minYear = Math.min(months.length ? Number(months[0].month.slice(0, 4)) : thisYear, firstMonth ? Number(firstMonth.slice(0, 4)) : thisYear);
   const [year, setYear] = useState(Number(month.slice(0, 4)));
   // Follow the month picked in the top bar (the year arrows here only browse).
   useEffect(() => setYear(Number(month.slice(0, 4))), [month]);
@@ -622,8 +633,14 @@ function MonthlyView({ months, categories, incomeCats, loading, balances, accoun
 }
 
 // ── Yearly ────────────────────────────────────────────────────────────────
-function YearlyView({ months, categories, incomeCats, loading, account }: ViewProps & { account?: Account }) {
-  const years = useMemo(() => byYear(months), [months]);
+function YearlyView({ months, categories, incomeCats, loading, account, firstMonth }: ViewProps & { account?: Account; firstMonth?: string | null }) {
+  // Every year since the ledger starts — a year with only an opening balance shows as empty rather than missing.
+  const years = useMemo(() => {
+    const have = new Set(months.map((m) => m.month.slice(0, 4)));
+    const pad: AnalyticsMonth[] = [];
+    if (firstMonth) for (let y = Number(firstMonth.slice(0, 4)); y <= Number(localToday().slice(0, 4)); y++) if (!have.has(String(y))) pad.push(emptyMonth(`${y}-01`));
+    return byYear([...months, ...pad].sort((a, b) => a.month.localeCompare(b.month)));
+  }, [months, firstMonth]);
   const [selected, setSelected] = useState<string>(localToday().slice(0, 4));
   const [mode, setMode] = useState<"spend" | "earn">("spend");
   const series = useMemo(() => stackSeries(categories), [categories]);
