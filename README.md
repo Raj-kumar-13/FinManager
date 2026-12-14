@@ -36,7 +36,7 @@ works with any base currency.
 | | |
 |---|---|
 | **Command Center** | Net worth, liquid cash, invested, savings rate; net-worth trajectory; month-to-date cash flow (income, spent, **invested**, **savings**); allocation; action inbox; a **Coming up** strip for card bills due and T-bills / deposits maturing. |
-| **Cash flow** | Everyday income and spending only — investing is kept separate. Searchable **ledger** (default) with categories and **subcategories**; a "where it went" spending pie that filters the ledger and drills into subcategories; tap any account or card to see just its transactions (cards by **billing cycle**); a **calendar** of spend per day; **Monthly** and **Yearly** views with income-vs-spending bars, spending stacked by category, per-period pie breakdowns vs your average, and period tables. No budgets to maintain. |
+| **Cash flow** | Everyday income and spending only — investing is kept separate. Searchable **ledger** (default) with categories and **subcategories**; a "where it went" spending pie that filters the ledger and drills into subcategories; tap any account or card to see just its transactions (cards by **billing cycle**); a **calendar** of spend per day (pick a day there, or use the **+** next to a date in the ledger, to add a transaction on that date); **Monthly** and **Yearly** views with income-vs-spending bars, spending stacked by category, per-period pie breakdowns vs your average, and period tables. No budgets to maintain. |
 | **Portfolio** | Invested capital = what you **deposited into each investment app**. Value, profit and return per app and overall; profit split into unrealised, realised, dividends, T-bill/deposit interest and FX/fees. A **performance calendar** (daily / monthly / yearly P&L, time-weighted). Multi-broker, multi-currency holdings with live prices + FX (Yahoo Finance, no API key). |
 | **T-bills & deposits** | SGS T-bills (face value + cut-off yield → cost) and fixed deposits. Interest accrues daily into net worth, matures automatically, and rollovers reuse the payout. |
 | **Net Worth & Accounts** | Accounts by type, one-click reconciliation, daily snapshots, month-end table. **Credit cards** each have their own billing cycle with statement balance, amount due, due date, cycle spend and a one-tap *Pay*, plus **cashback tracking** (monthly / per cycle / quarterly with spend tiers like UOB One). |
@@ -249,8 +249,10 @@ unless you tick *count as income*.
     rows already in your ledger. Trades aren't read from the PDF: export order
     history (CSV) from the desktop app for those. CSV formats vary between
     versions; the preview shows exactly what was detected.
-- Prices and FX refresh automatically. The performance history is rebuilt from
-  market data when you log or import past trades.
+- Prices and FX refresh automatically. The performance and net-worth history is
+  rebuilt from market data whenever you add or change anything dated in the past
+  (trades, transactions, reconciliations, deposits/T-bills), so charts and the
+  yearly views pick up backdated entries.
 
 ### Bank & card statements (PDF)
 
@@ -350,8 +352,9 @@ See [`.env.example`](.env.example). Key settings:
 ## Notes & limitations
 
 - Amounts are stored as integer minor units; 0- or 3-decimal currencies (JPY, KWD) aren't specially handled yet.
-- Cash flow converts foreign-currency transactions at the rate of their day (daily
-  rates are kept from price refreshes and history rebuilds; before any are kept, today's rate).
+- Foreign-currency amounts (cash flow, imports, inbox approvals, transfers) are
+  converted at the rate of their day (daily rates are kept from price refreshes and
+  history rebuilds; before any are kept, today's rate).
 - Prices come from Yahoo Finance's public chart endpoint. If it changes or rate-limits, set manual prices or swap the provider in `server/services/prices.ts`.
 - CPF maths covers ordinary wages for ages 55 and below; use a fixed amount otherwise.
 - Money Manager and Moomoo export formats aren't documented publicly. If an import misreads a file, please open an issue with an anonymised sample.
