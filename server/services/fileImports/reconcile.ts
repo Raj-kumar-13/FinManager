@@ -359,10 +359,14 @@ export function commitStatement(stmt: Statement, filename: string, d: StatementD
       if (!missingIds.has(id)) continue;
       const row = db.prepare("SELECT * FROM transactions WHERE id = ?").get(id) as Record<string, unknown> | undefined;
       if (!row) continue;
-      deleted.push(row);
-      db.prepare("DELETE FROM transactions WHERE id = ?").run(id);
+      // A transfer goes with its other leg, or that account would keep money that never moved.
+      const legs = row.transfer_id ? (db.prepare("SELECT * FROM transactions WHERE transfer_id = ?").all(row.transfer_id) as Record<string, unknown>[]) : [row];
+      for (const leg of legs) {
+        deleted.push(leg);
+        db.prepare("DELETE FROM transactions WHERE id = ?").run(leg.id);
+        touch(leg.date as string);
+      }
       result.removed++;
-      touch(row.date as string);
     }
 
     // Nothing changed (statement already reconciled): no entry in Recent imports.

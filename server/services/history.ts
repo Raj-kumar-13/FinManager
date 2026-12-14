@@ -32,7 +32,10 @@ export function dateRange(start: string, end: string) {
 
 export function historyStart() {
   const row = db
-    .prepare("SELECT MIN(d) d FROM (SELECT MIN(date) d FROM transactions UNION ALL SELECT MIN(date) FROM trades)")
+    // Accounts count from when they were created: their opening balance is part of history from then on.
+    .prepare(
+      "SELECT MIN(d) d FROM (SELECT MIN(date) d FROM transactions UNION ALL SELECT MIN(date) FROM trades UNION ALL SELECT MIN(date(created_at)) FROM accounts WHERE archived = 0)",
+    )
     .get() as { d: string | null };
   return row.d;
 }
@@ -56,7 +59,8 @@ export function replayHistory(days: string[], priceAt: PriceAt, fxAt: FxAt) {
 
   const cash = new Map(accounts.map((a) => [a.id, a.opening_balance])); // native cents
   const deposits = new Map(accounts.map((a) => [a.id, a.opening_balance])); // native cents
-  const tradeCash = new Map<number, Map<string, number>>(); // account → security currency → major units
+  const traded = new Set<number>(); // accounts with any trade so far
+  const acctCur = new Map(accounts.map((a) => [a.id, a.currency]));
   const qty = new Map<string, number>(); // "acct:symbol" → shares
   const cost = new Map<string, number>(); // "acct:symbol" → cost basis, security currency
   let ti = 0,
@@ -84,24 +88,25 @@ export function replayHistory(days: string[], priceAt: PriceAt, fxAt: FxAt) {
           cost.set(k, c + t.quantity * t.price + t.fees);
           flow = -(t.quantity * t.price + t.fees);
         } else if (t.type === "sell") {
+          // Capped at what was held, as in ledger.replayTrades.
           const sold = Math.min(q, t.quantity);
           qty.set(k, q - sold);
           cost.set(k, q ? c - (c / q) * sold : 0);
-          flow = t.quantity * t.price - t.fees;
+          flow = sold * t.price - t.fees;
         } else flow = t.price - t.fees;
-        const m = tradeCash.get(t.account_id) ?? new Map<string, number>();
-        m.set(t.currency, (m.get(t.currency) ?? 0) + flow);
-        tradeCash.set(t.account_id, m);
+        // Into the account's own currency at that day's rate (as in ledger.replayTrades).
+        const cur = acctCur.get(t.account_id) ?? config.baseCurrency;
+        cash.set(t.account_id, (cash.get(t.account_id) ?? 0) + Math.round((flow * 100 * fxAt(t.currency, i)) / fxAt(cur, i)));
+        traded.add(t.account_id);
       }
 
       let pValue = 0,
         pCost = 0;
       for (const a of accounts) {
-        if (a.created > day && !(cash.get(a.id) ?? 0) && !tradeCash.has(a.id)) continue;
+        if (a.created > day && !(cash.get(a.id) ?? 0) && !traded.has(a.id)) continue;
         let native = cash.get(a.id) ?? 0;
         for (const p of placements) if (p.account_id === a.id) native += accruedOn(p, day);
         let v = native * fxAt(a.currency, i);
-        for (const [cur, amt] of tradeCash.get(a.id) ?? []) v += amt * 100 * fxAt(cur, i);
         for (const [k, q] of qty) {
           if (q <= 1e-9 || !k.startsWith(`${a.id}:`)) continue;
           const sym = k.slice(k.indexOf(":") + 1);
@@ -121,6 +126,13 @@ export function replayHistory(days: string[], priceAt: PriceAt, fxAt: FxAt) {
 }
 
 // ── Market-data rebuild ───────────────────────────────────────────────────
+/** Keep the daily FX closes so cash flow and cost basis can use the rate of the day (see ledger.fxHistory). */
+function saveFxSeries(currency: string, series: Map<string, number>) {
+  const up = db.prepare("INSERT INTO fx_history(date, currency, rate) VALUES (?, ?, ?) ON CONFLICT(currency, date) DO UPDATE SET rate = excluded.rate");
+  db.transaction(() => {
+    for (const [date, rate] of series) if (rate > 0) up.run(date, currency, rate);
+  })();
+}
 const UA = "Mozilla/5.0 (compatible; FinManager/0.1; self-hosted)";
 const MINOR: Record<string, string> = { GBp: "GBP", GBX: "GBP", ZAc: "ZAR", ILA: "ILS" };
 
@@ -172,6 +184,8 @@ export function rebuildHistoryFromMarket(): Promise<RebuildResult> {
 
 async function doRebuild(): Promise<RebuildResult> {
   const start = historyStart();
+  // Nothing before `start` is real any more (e.g. the earliest transaction was deleted or moved later).
+  clearHistoryBefore(start);
   if (!start) return { days: 0, symbols: 0, failed: [] };
   const days = dateRange(start, localDate(new Date()));
   const secs = db.prepare("SELECT symbol, currency, price, manual_price FROM securities WHERE symbol IN (SELECT DISTINCT symbol FROM trades)").all() as {
@@ -208,6 +222,7 @@ async function doRebuild(): Promise<RebuildResult> {
     if (currency === config.baseCurrency) continue;
     try {
       const series = await dailyCloses(`${currency}${config.baseCurrency}=X`, start);
+      saveFxSeries(currency, series);
       fxArr.set(currency, align(days, series, current[currency] ?? 1).map((v) => v ?? current[currency] ?? 1));
     } catch {
       failed.push(`${currency}${config.baseCurrency}=X`);
@@ -223,12 +238,33 @@ async function doRebuild(): Promise<RebuildResult> {
   return { days: days.length, symbols: secs.length, failed };
 }
 
+/** Drop daily snapshots before `start` (all of them when there's no history left). */
+export function clearHistoryBefore(start: string | null) {
+  db.transaction(() => {
+    if (start) {
+      db.prepare("DELETE FROM snapshots WHERE date < ?").run(start);
+      db.prepare("DELETE FROM portfolio_snapshots WHERE date < ?").run(start);
+    } else {
+      db.prepare("DELETE FROM snapshots").run();
+      db.prepare("DELETE FROM portfolio_snapshots").run();
+    }
+  })();
+}
+
 /**
  * A ledger change that may touch past days (a backdated transaction, an edited date, a deletion): rebuild the
  * daily history in the background. Pass the dates involved; none = everything (e.g. an account archived).
  */
 export function historyChanged(...dates: (string | null | undefined)[]) {
-  const d = dates.filter((x): x is string => !!x).sort()[0] ?? historyStart();
+  const start = historyStart();
+  // History now starts later than before (earliest row deleted / moved): rebuild from the beginning.
+  const first = db.prepare("SELECT MIN(date) d FROM snapshots").get() as { d: string | null };
+  if (first.d && (!start || first.d < start)) {
+    clearHistoryBefore(start);
+    if (start) scheduleRebuild(start);
+    return;
+  }
+  const d = dates.filter((x): x is string => !!x).sort()[0] ?? start;
   if (d) scheduleRebuild(d);
 }
 

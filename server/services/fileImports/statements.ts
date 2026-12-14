@@ -163,7 +163,10 @@ export function parseUobCard(lines: PdfLine[]): Statement | null {
   });
   if (!sections.size) return null;
 
-  const from = addDays(new Date(Date.UTC(Number(stmtDate.slice(0, 4)), Number(stmtDate.slice(5, 7)) - 2, Number(stmtDate.slice(8, 10)))).toISOString().slice(0, 10), 1);
+  // The day after the same date last month, clamped to that month's length (31 Mar → after 28 Feb, not "31 Feb").
+  const [sy, sm, sd] = stmtDate.split("-").map(Number);
+  const prevLast = new Date(Date.UTC(sy, sm - 1, 0)).getUTCDate();
+  const from = addDays(new Date(Date.UTC(sy, sm - 2, Math.min(sd, prevLast))).toISOString().slice(0, 10), 1);
   return {
     format: "uob-card",
     institution: "UOB",

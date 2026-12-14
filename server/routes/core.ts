@@ -4,6 +4,8 @@ import crypto from "node:crypto";
 import { db, getSetting } from "../db.js";
 import { config } from "../config.js";
 import {
+  fxHistory,
+  replayTrades,
   accountValues,
   balanceSheet,
   cashflow,
@@ -237,7 +239,14 @@ core.post("/accounts/:id/reconcile", async (c) => {
   const acct = accountValues({ includeArchived: true }).find((a) => a.id === id);
   if (!acct) throw new HttpError(404, "Account not found");
   const target = acct.isLiability ? -Math.abs(balance) : balance;
-  const diff = target - acct.cashBalance;
+  // A past date compares with the balance on that day; later activity must not leak into the adjustment.
+  const asOf = date && date < today() ? date : null;
+  const before = asOf
+    ? acct.opening_balance +
+      (db.prepare("SELECT COALESCE(SUM(amount), 0) s FROM transactions WHERE account_id = ? AND date <= ?").get(id, asOf) as { s: number }).s +
+      (replayTrades(undefined, asOf).cash.get(id) ?? 0)
+    : acct.cashBalance;
+  const diff = target - before;
   if (diff === 0) return c.json({ adjusted: 0 });
   db.prepare("INSERT INTO transactions(date, account_id, amount, merchant, note, kind, source) VALUES (?, ?, ?, 'Balance reconciliation', '', 'adjustment', 'manual')").run(
     date ?? today(),
@@ -582,7 +591,7 @@ core.get("/analytics/daily", (c) => {
   const month = monthParam(c.req.query("month"));
   const { start, end } = monthBounds(month);
   const scope = flowScope(c.req.query("accountId"));
-  const fx = fxRates();
+  const fxOn = fxHistory();
   const rows = db
     .prepare(
       `SELECT t.date, t.kind, t.amount, a.currency FROM transactions t JOIN accounts a ON a.id = t.account_id
@@ -592,7 +601,7 @@ core.get("/analytics/daily", (c) => {
   const days = new Map<string, { date: string; income: number; spent: number; count: number }>();
   for (const r of rows) {
     const d = days.get(r.date) ?? { date: r.date, income: 0, spent: 0, count: 0 };
-    const v = toBase(r.amount, r.currency, fx);
+    const v = Math.round(r.amount * fxOn(r.currency, r.date));
     if (r.kind === "income" || (r.kind === "transfer" && v >= 0)) d.income += v;
     else d.spent += -v;
     d.count++;
@@ -606,7 +615,7 @@ core.get("/analytics/daily", (c) => {
  * (what the charts show); `spendSub` / `earnSub` keep the leaf categories for drill-down.
  */
 core.get("/analytics/monthly", (c) => {
-  const fx = fxRates();
+  const fxOn = fxHistory();
   const scope = flowScope(c.req.query("accountId"));
   // `?day=N` counts only days 1–N of every month — for fair "so far this month vs the same point
   // in earlier months" comparisons while a month is still in progress.
@@ -615,20 +624,20 @@ core.get("/analytics/monthly", (c) => {
   const dayFilter = upToDay ? " AND CAST(substr(t.date, 9, 2) AS INTEGER) <= @day" : "";
   const rows = db
     .prepare(
-      `SELECT substr(t.date, 1, 7) month, t.kind, t.category_id, k.parent_id,
+      `SELECT substr(t.date, 1, 7) month, t.date day, t.kind, t.category_id, k.parent_id,
          CASE WHEN t.kind = 'transfer' AND t.amount >= 0 THEN 'in' WHEN t.kind = 'transfer' THEN 'out' ELSE '' END dir,
          SUM(t.amount) total, a.currency
        FROM transactions t JOIN accounts a ON a.id = t.account_id LEFT JOIN categories k ON k.id = t.category_id
-       WHERE ${scope.sql}${dayFilter} GROUP BY month, t.kind, dir, t.category_id, a.currency ORDER BY month`,
+       WHERE ${scope.sql}${dayFilter} GROUP BY t.date, t.kind, dir, t.category_id, a.currency ORDER BY t.date`,
     )
-    .all({ acc: scope.acc, day: upToDay ?? undefined }) as { month: string; kind: string; category_id: number | null; parent_id: number | null; dir: string; total: number; currency: string }[];
+    .all({ acc: scope.acc, day: upToDay ?? undefined }) as { month: string; day: string; kind: string; category_id: number | null; parent_id: number | null; dir: string; total: number; currency: string }[];
   type M = { month: string; income: number; spent: number; spend: Record<string, number>; earn: Record<string, number>; spendSub: Record<string, number>; earnSub: Record<string, number> };
   const months = new Map<string, M>();
   const allTime = new Map<string, number>();
   const add = (o: Record<string, number>, k: string, v: number) => (o[k] = (o[k] ?? 0) + v);
   for (const r of rows) {
     const m = months.get(r.month) ?? { month: r.month, income: 0, spent: 0, spend: {}, earn: {}, spendSub: {}, earnSub: {} };
-    const v = toBase(r.total, r.currency, fx);
+    const v = Math.round(r.total * fxOn(r.currency, r.day)); // at that day's rate
     const isIn = r.kind === "income" || (r.kind === "transfer" && r.dir === "in");
     const leaf = r.kind === "transfer" ? (r.dir === "in" ? "transfer_in" : "transfer_out") : String(r.category_id ?? "none");
     const key = r.kind === "transfer" ? leaf : r.parent_id ? String(r.parent_id) : leaf;

@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { db, getSetting } from "../db.js";
 import { config } from "../config.js";
-import { accountValues, computeHoldings, fxRates, securitiesMap, toBase } from "../services/ledger.js";
+import { accountValues, computeHoldings, fxRates, securitiesMap, toBase, today } from "../services/ledger.js";
 import { rebuildHistoryFromMarket, scheduleRebuild } from "../services/history.js";
 import { lookupSecurity, refreshPrices } from "../services/prices.js";
 import { HttpError } from "../services/inbox.js";
@@ -21,6 +21,14 @@ portfolio.get("/portfolio", (c) => {
     (db.prepare("SELECT id, name, institution, currency FROM accounts").all() as { id: number; name: string; institution: string; currency: string }[]).map((a) => [a.id, a]),
   );
   const all = computeHoldings();
+  // Shares bought today: their "today" change runs from the price paid, not yesterday's close.
+  const todays = new Map(
+    (db.prepare("SELECT account_id || ':' || symbol k, SUM(quantity) q, SUM(quantity * price + fees) c FROM trades WHERE type = 'buy' AND date = ? GROUP BY k").all(today()) as {
+      k: string;
+      q: number;
+      c: number;
+    }[]).map((r) => [r.k, r]),
+  );
   let value = 0,
     cost = 0,
     day = 0,
@@ -33,8 +41,12 @@ portfolio.get("/portfolio", (c) => {
       const cur = s?.currency ?? config.baseCurrency;
       const price = s?.price ?? h.avgCost;
       const valueBase = toBase(Math.round(h.quantity * price * 100), cur, fx);
-      const costBase = toBase(Math.round(h.costBasis * 100), cur, fx);
-      const dayChangeBase = s?.prev_close ? toBase(Math.round(h.quantity * (price - s.prev_close) * 100), cur, fx) : 0;
+      const costBase = h.costBase; // at each purchase's exchange rate
+      const bought = todays.get(`${h.accountId}:${h.symbol}`);
+      const boughtQ = Math.min(h.quantity, bought?.q ?? 0);
+      const heldQ = h.quantity - boughtQ;
+      const dayNative = (s?.prev_close ? heldQ * (price - s.prev_close) : 0) + (boughtQ ? boughtQ * price - (bought!.c * boughtQ) / bought!.q : 0);
+      const dayChangeBase = toBase(Math.round(dayNative * 100), cur, fx);
       value += valueBase;
       cost += costBase;
       day += dayChangeBase;
@@ -60,15 +72,14 @@ portfolio.get("/portfolio", (c) => {
         plBase: valueBase - costBase,
         plPct: costBase ? (valueBase - costBase) / costBase : 0,
         dayChangeBase,
-        dividendsBase: toBase(Math.round(h.dividends * 100), cur, fx),
-        realizedBase: toBase(Math.round(h.realized * 100), cur, fx),
+        dividendsBase: h.dividendsBase,
+        realizedBase: h.realizedBase,
         weight: 0,
       };
     });
   for (const h of all) {
-    const cur = secs.get(h.symbol)?.currency ?? config.baseCurrency;
-    realized += toBase(Math.round(h.realized * 100), cur, fx);
-    dividends += toBase(Math.round(h.dividends * 100), cur, fx);
+    realized += h.realizedBase;
+    dividends += h.dividendsBase;
   }
   for (const h of holdings) h.weight = value ? h.valueBase / value : 0;
   holdings.sort((a, b) => b.valueBase - a.valueBase);
@@ -81,9 +92,9 @@ portfolio.get("/portfolio", (c) => {
     const cur = secs.get(h.symbol)?.currency ?? config.baseCurrency;
     const s = secs.get(h.symbol);
     const agg = holdingsAgg.get(h.accountId) ?? { unrealized: 0, realized: 0, dividends: 0 };
-    if (h.quantity > 0) agg.unrealized += toBase(Math.round(h.quantity * (s?.price ?? h.avgCost) * 100), cur, fx) - toBase(Math.round(h.costBasis * 100), cur, fx);
-    agg.realized += toBase(Math.round(h.realized * 100), cur, fx);
-    agg.dividends += toBase(Math.round(h.dividends * 100), cur, fx);
+    if (h.quantity > 0) agg.unrealized += toBase(Math.round(h.quantity * (s?.price ?? h.avgCost) * 100), cur, fx) - h.costBase;
+    agg.realized += h.realizedBase;
+    agg.dividends += h.dividendsBase;
     holdingsAgg.set(h.accountId, agg);
   }
   // Brokerage accounts (and any account with trades). T-bills & deposits are shown separately, not here.
@@ -192,7 +203,8 @@ async function ensureSecurity(t: TradeInput) {
       name,
       t.assetClass ?? ("equity"),
       currency.toUpperCase(),
-      price ?? t.price,
+      // A dividend's `price` is the total cash received, not a share price: leave it unpriced (valued at cost).
+      price ?? (t.type === "dividend" ? null : t.price),
       prev,
       price == null ? 1 : 0,
     );

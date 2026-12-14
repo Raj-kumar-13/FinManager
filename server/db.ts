@@ -225,6 +225,14 @@ function initSchema() {
   })();
 }
 initSchema();
+// Additive tables (safe on existing databases, so no schema-version bump).
+// Daily FX history: rate = base-currency units per 1 unit of `currency`, as of that day.
+db.exec(`CREATE TABLE IF NOT EXISTS fx_history (
+  date TEXT NOT NULL,
+  currency TEXT NOT NULL,
+  rate REAL NOT NULL,
+  PRIMARY KEY (currency, date)
+)`);
 
 // ── Settings helpers ──────────────────────────────────────────────────────
 export function getSetting<T>(key: string, fallback: T): T {

@@ -6,16 +6,21 @@ import { money, monthLabel, parseMoneyInput, shortDate } from "@/lib/format";
 import { Button, Field, Input, Money, Segmented, Select, Skeleton, cx } from "./ui";
 
 interface CpfOverview {
-  settings: { enabled: boolean; accountId: number | null; mode: "salary" | "fixed"; fixedAmount: number; day: number; since: string; asIncome: boolean };
+  settings: { enabled: boolean; accountId: number | null; mode: "salary" | "fixed"; fixedAmount: number; day: number; since: string; asIncome: boolean; otherDeductions: number };
   next: { salaryMonth: string; date: string; salary: number; planned: number };
   recent: { date: string; amount: number; merchant: string }[];
   ceiling: number;
 }
 
 /** Same maths as the server: 37% of gross (≤ 55), gross derived from take-home, capped at the OW ceiling. */
-function fromTakeHome(takeHome: number, ceiling: number) {
-  const gross = takeHome <= ceiling * 0.8 ? takeHome / 0.8 : takeHome + ceiling * 0.2;
-  return { gross: Math.round(gross), total: Math.round(0.37 * Math.min(gross, ceiling)), employee: Math.round(0.2 * Math.min(gross, ceiling)), employer: Math.round(0.17 * Math.min(gross, ceiling)) };
+/** Mirrors server/services/cpf.ts: CPF rounds the total to the dollar and the employee share down to the dollar. */
+function fromTakeHome(takeHome: number, ceiling: number, otherDeductions = 0) {
+  const net = takeHome + otherDeductions;
+  const gross = net <= ceiling * 0.8 ? net / 0.8 : net + ceiling * 0.2;
+  const wage = Math.min(gross, ceiling);
+  const total = Math.round((0.37 * wage) / 100) * 100;
+  const employee = Math.floor((0.2 * wage) / 100) * 100;
+  return { gross: Math.round(gross), total, employee, employer: total - employee };
 }
 
 export function CpfSettings() {
@@ -23,11 +28,13 @@ export function CpfSettings() {
   const accounts = (useAccounts().data ?? []).filter((a) => a.type === "retirement");
   const [s, setS] = useState<CpfOverview["settings"] | null>(null);
   const [fixed, setFixed] = useState("");
+  const [deductions, setDeductions] = useState("");
   const [tryTakeHome, setTryTakeHome] = useState("");
   useEffect(() => {
     if (q.data && !s) {
       setS({ ...q.data.settings, accountId: q.data.settings.accountId ?? accounts[0]?.id ?? null });
       setFixed(q.data.settings.fixedAmount ? (q.data.settings.fixedAmount / 100).toFixed(2) : "");
+      setDeductions(q.data.settings.otherDeductions ? (q.data.settings.otherDeductions / 100).toFixed(2) : "");
     }
   }, [q.data, s, accounts]);
   const save = useAction((v: CpfOverview["settings"]) => put<CpfOverview & { booked: number }>("/cpf", v), {
@@ -35,7 +42,7 @@ export function CpfSettings() {
   });
   if (!q.data || !s) return <Skeleton className="h-40" />;
   const o = q.data;
-  const calc = parseMoneyInput(tryTakeHome) ? fromTakeHome(parseMoneyInput(tryTakeHome)!, o.ceiling) : null;
+  const calc = parseMoneyInput(tryTakeHome) ? fromTakeHome(parseMoneyInput(tryTakeHome)!, o.ceiling, parseMoneyInput(deductions) ?? 0) : null;
   const set = (patch: Partial<CpfOverview["settings"]>) => setS({ ...s, ...patch });
 
   return (
@@ -97,6 +104,11 @@ export function CpfSettings() {
                 <span data-private>{money(o.ceiling, { decimals: 0 })}</span> monthly wage ceiling. Months with no salary get nothing. Bonuses aren't included. If you're over 55
                 or it doesn't match your CPF statement, use a fixed amount.
               </p>
+            ) : null}
+            {s.mode === "salary" ? (
+              <Field label="Other monthly deductions on your payslip" hint="CDAC / SINDA / MBMF / ECF etc. — added back to work out your gross pay" className="max-w-xs">
+                <Input inputMode="decimal" value={deductions} onChange={(e) => setDeductions(e.target.value)} className="num" placeholder="e.g. 3.00" />
+              </Field>
             ) : (
               <Field label="Total monthly contribution (you + employer)" className="max-w-xs">
                 <Input inputMode="decimal" value={fixed} onChange={(e) => setFixed(e.target.value)} className="num" placeholder="e.g. 2960.00" />
@@ -151,7 +163,7 @@ export function CpfSettings() {
           variant="primary"
           loading={save.isPending}
           disabled={s.enabled && (!s.accountId || (s.mode === "fixed" && !parseMoneyInput(fixed)))}
-          onClick={() => save.mutate({ ...s, fixedAmount: parseMoneyInput(fixed) ?? 0 })}
+          onClick={() => save.mutate({ ...s, fixedAmount: parseMoneyInput(fixed) ?? 0, otherDeductions: parseMoneyInput(deductions) ?? 0 })}
         >
           Save
         </Button>

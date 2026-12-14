@@ -1,5 +1,6 @@
 import { db, setSetting, getSetting } from "../db.js";
 import { config } from "../config.js";
+import { recordFx } from "./ledger.js";
 
 const UA = "Mozilla/5.0 (compatible; FinManager/0.1; self-hosted)";
 
@@ -80,6 +81,8 @@ async function doRefresh(): Promise<RefreshResult> {
       failed.push({ symbol: pair, error: (e as Error).message });
     }
   }
+
+  if (updated.length) recordFx();
 
   // Only refresh securities that are actually held (or were traded) and aren't manually priced.
   const symbols = db

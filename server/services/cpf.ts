@@ -20,9 +20,11 @@ export interface CpfSettings {
   day: number; // day of the following month it's credited
   since: string; // first salary month covered (YYYY-MM)
   asIncome: boolean; // count contributions as income in cash flow (default: no — net worth only)
+  /** Other monthly payroll deductions besides CPF (CDAC / SINDA / MBMF / ECF…), cents: added back to find gross pay. */
+  otherDeductions: number;
 }
 
-export const CPF_DEFAULTS: CpfSettings = { enabled: false, accountId: null, mode: "salary", fixedAmount: 0, day: 18, since: shiftMonth(today().slice(0, 7), -1), asIncome: false };
+export const CPF_DEFAULTS: CpfSettings = { enabled: false, accountId: null, mode: "salary", fixedAmount: 0, day: 18, since: shiftMonth(today().slice(0, 7), -1), asIncome: false, otherDeductions: 0 };
 
 /** Monthly Ordinary Wage ceiling (SGD) by year. */
 export function owCeiling(year: number) {
@@ -34,12 +36,26 @@ export function owCeiling(year: number) {
 export const EMPLOYEE_RATE = 0.2;
 export const TOTAL_RATE = 0.37;
 
-/** Contribution (cents) implied by a month's take-home salary (cents). */
-export function contributionFromTakeHome(takeHome: number, year: number) {
+/**
+ * CPF's rounding: the total contribution to the nearest dollar, the employee's share rounded down to
+ * the dollar, and the employer pays the rest. All in cents.
+ */
+export function cpfShares(wage: number) {
+  const total = Math.round((TOTAL_RATE * wage) / 100) * 100;
+  const employee = Math.floor((EMPLOYEE_RATE * wage) / 100) * 100;
+  return { total, employee, employer: total - employee };
+}
+
+/**
+ * Contribution (cents) implied by a month's take-home salary (cents). `otherDeductions` (self-help group
+ * funds etc.) were also taken off the payslip, so they're added back before working out gross pay.
+ */
+export function contributionFromTakeHome(takeHome: number, year: number, otherDeductions = 0) {
   if (takeHome <= 0) return 0;
   const cap = owCeiling(year);
-  const gross = takeHome <= cap * (1 - EMPLOYEE_RATE) ? takeHome / (1 - EMPLOYEE_RATE) : takeHome + cap * EMPLOYEE_RATE;
-  return Math.round(TOTAL_RATE * Math.min(gross, cap));
+  const net = takeHome + Math.max(0, otherDeductions);
+  const gross = net <= cap * (1 - EMPLOYEE_RATE) ? net / (1 - EMPLOYEE_RATE) : net + cap * EMPLOYEE_RATE;
+  return cpfShares(Math.min(gross, cap)).total;
 }
 
 export const cpfSettings = () => ({ ...CPF_DEFAULTS, ...getSetting<Partial<CpfSettings>>("cpf", {}) });
@@ -74,7 +90,7 @@ function contributionCategory() {
 
 /** What would be credited for a salary month (null = nothing, e.g. no salary recorded). */
 export function plannedContribution(s: CpfSettings, salaryMonth: string) {
-  const amount = s.mode === "fixed" ? s.fixedAmount : contributionFromTakeHome(salaryIn(salaryMonth), Number(salaryMonth.slice(0, 4)));
+  const amount = s.mode === "fixed" ? s.fixedAmount : contributionFromTakeHome(salaryIn(salaryMonth), Number(salaryMonth.slice(0, 4)), s.otherDeductions);
   return amount > 0 ? { salaryMonth, date: creditDate(salaryMonth, s.day), amount } : null;
 }
 
@@ -82,8 +98,11 @@ export function plannedContribution(s: CpfSettings, salaryMonth: string) {
 export function bookCpf(ref = today()) {
   const s = cpfSettings();
   if (!s.enabled || !s.accountId) return 0;
-  const acct = db.prepare("SELECT id FROM accounts WHERE id = ? AND archived = 0").get(s.accountId);
+  const acct = db.prepare("SELECT id, currency FROM accounts WHERE id = ? AND archived = 0").get(s.accountId) as { id: number; currency: string } | undefined;
   if (!acct) return 0;
+  // Salary-based amounts are worked out in the base currency; the CPF account may hold another one.
+  const fx = fxRates();
+  const native = (base: number) => (s.mode === "salary" ? Math.round(base / (fx[acct.currency] ?? 1)) : base);
   const exists = db.prepare("SELECT 1 FROM transactions WHERE external_id = ?");
   const ins = db.prepare("INSERT INTO transactions(date, account_id, amount, category_id, merchant, note, kind, source, external_id) VALUES (?, ?, ?, ?, ?, ?, ?, 'system', ?)");
   let booked = 0;
@@ -92,7 +111,7 @@ export function bookCpf(ref = today()) {
     const plan = plannedContribution(s, m);
     if (!plan) continue;
     const label = new Date(`${m}-15T12:00:00`).toLocaleDateString("en-SG", { month: "short", year: "numeric" });
-    ins.run(plan.date, s.accountId, plan.amount, s.asIncome ? contributionCategory() : null, `CPF contribution — ${label} salary`, s.mode === "salary" ? "Estimated from take-home salary" : "", s.asIncome ? "income" : "adjustment", `cpf:${m}`);
+    ins.run(plan.date, s.accountId, native(plan.amount), s.asIncome ? contributionCategory() : null, `CPF contribution — ${label} salary`, s.mode === "salary" ? "Estimated from take-home salary" : "", s.asIncome ? "income" : "adjustment", `cpf:${m}`);
     booked++;
   }
   return booked;

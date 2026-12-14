@@ -39,49 +39,116 @@ export function toBase(cents: number, currency: string, fx = fxRates()) {
   return Math.round(cents * (fx[currency] ?? 1));
 }
 
+/**
+ * Exchange rates as they were on a given day, from `fx_history` (daily closes saved by price refreshes and
+ * history rebuilds). The latest rate on or before the day is used; before any history, the earliest known
+ * rate; with no history at all, today's rate.
+ */
+export function fxHistory(current = fxRates()) {
+  const rows = db.prepare("SELECT currency, date, rate FROM fx_history ORDER BY currency, date").all() as { currency: string; date: string; rate: number }[];
+  const series = new Map<string, { dates: string[]; rates: number[] }>();
+  for (const r of rows) {
+    const s = series.get(r.currency) ?? { dates: [], rates: [] };
+    s.dates.push(r.date);
+    s.rates.push(r.rate);
+    series.set(r.currency, s);
+  }
+  return (currency: string, date: string) => {
+    if (currency === config.baseCurrency) return 1;
+    const s = series.get(currency);
+    if (!s) return current[currency] ?? 1;
+    let lo = 0,
+      hi = s.dates.length - 1,
+      at = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (s.dates[mid] <= date) (at = mid), (lo = mid + 1);
+      else hi = mid - 1;
+    }
+    return s.rates[at < 0 ? 0 : at];
+  };
+}
+export type FxOn = ReturnType<typeof fxHistory>;
+
+/** Record today's rates in the FX history (called after each refresh). */
+export function recordFx(date = today()) {
+  const up = db.prepare("INSERT INTO fx_history(date, currency, rate) VALUES (?, ?, ?) ON CONFLICT(currency, date) DO UPDATE SET rate = excluded.rate");
+  db.transaction(() => {
+    for (const [cur, rate] of Object.entries(fxRates())) if (cur !== config.baseCurrency) up.run(date, cur, rate);
+  })();
+}
+
 // ── Holdings (weighted average cost) ──────────────────────────────────────
 export interface Holding {
   accountId: number;
   symbol: string;
+  currency: string; // the security's
   quantity: number;
   avgCost: number; // per share, security currency
   costBasis: number; // security currency (major units)
-  realized: number;
-  dividends: number;
+  /** Cost basis in base cents at each purchase's exchange rate, so P&L includes currency moves. */
+  costBase: number;
+  realized: number; // security currency (major units)
+  realizedBase: number; // base cents, at the buy and sell days' rates
+  dividends: number; // security currency (major units)
+  dividendsBase: number; // base cents, at the payment day's rate
 }
 
-export function computeHoldings(): Holding[] {
+/**
+ * Replays every trade once: positions (weighted average cost) and each account's cash effect.
+ * A sell is capped at what was held (the same everywhere: position, proceeds and cash). Cash is
+ * converted into the account's currency at the trade day's rate.
+ */
+export function replayTrades(fxOn: FxOn = fxHistory(), upTo?: string) {
   const trades = db
-    .prepare("SELECT account_id, symbol, type, quantity, price, fees FROM trades ORDER BY date, id")
-    .all() as { account_id: number; symbol: string; type: string; quantity: number; price: number; fees: number }[];
+    .prepare(
+      `SELECT t.date, t.account_id, t.symbol, t.type, t.quantity, t.price, t.fees, COALESCE(s.currency, @base) cur, a.currency acur
+       FROM trades t JOIN accounts a ON a.id = t.account_id LEFT JOIN securities s ON s.symbol = t.symbol
+       ${upTo ? "WHERE t.date <= @upTo" : ""} ORDER BY t.date, t.id`,
+    )
+    .all({ base: config.baseCurrency, upTo }) as { date: string; account_id: number; symbol: string; type: string; quantity: number; price: number; fees: number; cur: string; acur: string }[];
   const map = new Map<string, Holding>();
+  const cash = new Map<number, number>(); // account → native cents
   for (const t of trades) {
     const key = `${t.account_id}:${t.symbol}`;
     let h = map.get(key);
     if (!h) {
-      h = { accountId: t.account_id, symbol: t.symbol, quantity: 0, avgCost: 0, costBasis: 0, realized: 0, dividends: 0 };
+      h = { accountId: t.account_id, symbol: t.symbol, currency: t.cur, quantity: 0, avgCost: 0, costBasis: 0, costBase: 0, realized: 0, realizedBase: 0, dividends: 0, dividendsBase: 0 };
       map.set(key, h);
     }
+    const rate = fxOn(t.cur, t.date);
+    let flow = 0; // security currency, major units
     if (t.type === "buy") {
-      h.costBasis += t.quantity * t.price + t.fees;
+      flow = -(t.quantity * t.price + t.fees);
+      h.costBasis += -flow;
+      h.costBase += Math.round(-flow * 100 * rate);
       h.quantity += t.quantity;
     } else if (t.type === "sell") {
-      const avg = h.quantity > 0 ? h.costBasis / h.quantity : 0;
       const qty = Math.min(t.quantity, h.quantity);
-      h.realized += qty * t.price - t.fees - avg * qty;
-      h.costBasis -= avg * qty;
+      const share = h.quantity > 0 ? qty / h.quantity : 0;
+      const costOut = h.costBasis * share;
+      const costBaseOut = Math.round(h.costBase * share);
+      flow = qty * t.price - t.fees;
+      h.realized += flow - costOut;
+      h.realizedBase += Math.round(flow * 100 * rate) - costBaseOut;
+      h.costBasis -= costOut;
+      h.costBase -= costBaseOut;
       h.quantity -= qty;
-      if (h.quantity < 1e-9) {
-        h.quantity = 0;
-        h.costBasis = 0;
-      }
+      if (h.quantity < 1e-9) (h.quantity = 0), (h.costBasis = 0), (h.costBase = 0);
     } else if (t.type === "dividend") {
       // Dividends: `price` holds the total cash amount received (net of `fees` / withholding).
-      h.dividends += t.price - t.fees;
+      flow = t.price - t.fees;
+      h.dividends += flow;
+      h.dividendsBase += Math.round(flow * 100 * rate);
     }
     h.avgCost = h.quantity > 0 ? h.costBasis / h.quantity : 0;
+    cash.set(t.account_id, (cash.get(t.account_id) ?? 0) + Math.round((flow * 100 * rate) / fxOn(t.acur, t.date)));
   }
-  return [...map.values()];
+  return { holdings: [...map.values()], cash };
+}
+
+export function computeHoldings(fxOn?: FxOn): Holding[] {
+  return replayTrades(fxOn).holdings;
 }
 
 export interface SecurityRow {
@@ -126,10 +193,9 @@ export function accountValues(opts: { includeArchived?: boolean } = {}) {
     .prepare("SELECT account_id, SUM(amount) total, MAX(date) last FROM transactions GROUP BY account_id")
     .all() as { account_id: number; total: number; last: string }[];
   const sumMap = new Map(sums.map((s) => [s.account_id, s]));
-  const holdings = computeHoldings();
+  const { holdings, cash: tradeCash } = replayTrades(fxHistory(fx));
   const secs = securitiesMap();
 
-  const tradeCash = tradeCashFlows(fx);
   const deposits = transferTotals();
   const accrued = accruedByAccount();
 
@@ -141,13 +207,13 @@ export function accountValues(opts: { includeArchived?: boolean } = {}) {
     const cur = s?.currency ?? config.baseCurrency;
     const agg = holdingsByAccount.get(h.accountId) ?? { value: 0, cost: 0 };
     agg.value += toBase(Math.round(h.quantity * price * 100), cur, fx);
-    agg.cost += toBase(Math.round(h.costBasis * 100), cur, fx);
+    agg.cost += h.costBase;
     holdingsByAccount.set(h.accountId, agg);
   }
 
   return accounts.map((a) => {
     const s = sumMap.get(a.id);
-    const cash = a.opening_balance + (s?.total ?? 0) + Math.round((tradeCash.get(a.id) ?? 0) / (fx[a.currency] ?? 1));
+    const cash = a.opening_balance + (s?.total ?? 0) + (tradeCash.get(a.id) ?? 0);
     const hv = holdingsByAccount.get(a.id) ?? { value: 0, cost: 0 };
     const interest = accrued.get(a.id) ?? 0; // T-bills / deposits: interest earned so far, not yet paid
     const valueBase = toBase(cash + interest, a.currency, fx) + hv.value;
@@ -167,25 +233,6 @@ export function accountValues(opts: { includeArchived?: boolean } = {}) {
       lastActivity: s?.last ?? null,
     };
   });
-}
-
-/**
- * Cash effect of trades per account, in BASE cents (buys spend cash, sells & dividends add it).
- * Converted at current FX — exact for same-currency accounts, approximate for cross-currency ones.
- */
-export function tradeCashFlows(fx = fxRates()) {
-  const rows = db
-    .prepare(
-      `SELECT t.account_id, s.currency,
-         SUM(CASE t.type WHEN 'buy' THEN -(t.quantity * t.price + t.fees)
-                         WHEN 'sell' THEN t.quantity * t.price - t.fees
-                         ELSE t.price - t.fees END) flow
-       FROM trades t JOIN securities s ON s.symbol = t.symbol GROUP BY t.account_id, s.currency`,
-    )
-    .all() as { account_id: number; currency: string; flow: number }[];
-  const map = new Map<number, number>();
-  for (const r of rows) map.set(r.account_id, (map.get(r.account_id) ?? 0) + toBase(Math.round(r.flow * 100), r.currency, fx));
-  return map;
 }
 
 /** Net transfers per account (native cents). */
@@ -237,20 +284,20 @@ export const INVEST_ROW = `(${ON_INVEST_ACCOUNT} OR ${TRANSFER_WITH_INVEST} OR (
  * expenses logged under investing categories. Moves between two investment accounts don't count.
  */
 export function investedBetween(start: string, end: string, accountId?: number) {
-  const fx = fxRates();
+  const fxOn = fxHistory();
   const acc = accountId ? " AND (t.account_id = @acc OR EXISTS (SELECT 1 FROM transactions x WHERE x.transfer_id = t.transfer_id AND x.account_id = @acc))" : "";
   const rows = db
     .prepare(
-      `SELECT t.amount, a.currency FROM transactions t JOIN accounts a ON a.id = t.account_id
+      `SELECT t.date, t.amount, a.currency FROM transactions t JOIN accounts a ON a.id = t.account_id
        WHERE t.date BETWEEN @start AND @end AND t.kind = 'transfer' AND ${ON_INVEST_ACCOUNT}
          AND NOT (t.transfer_id IS NOT NULL AND EXISTS (SELECT 1 FROM transactions o JOIN accounts oa ON oa.id = o.account_id
            WHERE o.transfer_id = t.transfer_id AND o.id != t.id AND oa.type IN ${INV_TYPES_SQL}))${acc}
        UNION ALL
-       SELECT -t.amount, a.currency FROM transactions t JOIN accounts a ON a.id = t.account_id
+       SELECT t.date, -t.amount, a.currency FROM transactions t JOIN accounts a ON a.id = t.account_id
        WHERE t.date BETWEEN @start AND @end AND t.kind = 'expense' AND NOT ${ON_INVEST_ACCOUNT} AND ${IN_INVEST_CATEGORY}${accountId ? " AND t.account_id = @acc" : ""}`,
     )
-    .all({ start, end, acc: accountId }) as { amount: number; currency: string }[];
-  return rows.reduce((s, r) => s + toBase(r.amount, r.currency, fx), 0);
+    .all({ start, end, acc: accountId }) as { date: string; amount: number; currency: string }[];
+  return rows.reduce((s, r) => s + Math.round(r.amount * fxOn(r.currency, r.date)), 0);
 }
 
 /**
@@ -259,17 +306,17 @@ export function investedBetween(start: string, end: string, accountId?: number) 
  * kept = what stayed as cash.
  */
 export function cashflow(start: string, end: string) {
-  const fx = fxRates();
+  const fxOn = fxHistory();
   const rows = db
     .prepare(
-      `SELECT t.kind, t.amount, a.currency FROM transactions t JOIN accounts a ON a.id = t.account_id
+      `SELECT t.date, t.kind, t.amount, a.currency FROM transactions t JOIN accounts a ON a.id = t.account_id
        WHERE t.date BETWEEN ? AND ? AND ${FLOW_ROW}`,
     )
-    .all(start, end) as { kind: string; amount: number; currency: string }[];
+    .all(start, end) as { date: string; kind: string; amount: number; currency: string }[];
   let income = 0,
     spent = 0;
   for (const r of rows) {
-    const v = toBase(r.amount, r.currency, fx);
+    const v = Math.round(r.amount * fxOn(r.currency, r.date)); // at that day's rate
     if (r.kind === "income") income += v;
     else spent += -v; // expenses are negative amounts; refunds (positive) reduce spend
   }
@@ -280,16 +327,16 @@ export function cashflow(start: string, end: string) {
 
 /** Spending per category, rolled up to top-level categories (subcategories count towards their parent). */
 export function spendByCategory(start: string, end: string) {
-  const fx = fxRates();
+  const fxOn = fxHistory();
   const rows = db
     .prepare(
-      `SELECT COALESCE(k.parent_id, t.category_id) category_id, t.amount, a.currency
+      `SELECT COALESCE(k.parent_id, t.category_id) category_id, t.date, t.amount, a.currency
        FROM transactions t JOIN accounts a ON a.id = t.account_id LEFT JOIN categories k ON k.id = t.category_id
        WHERE t.date BETWEEN ? AND ? AND t.kind = 'expense' AND ${FLOW_ROW}`,
     )
-    .all(start, end) as { category_id: number | null; amount: number; currency: string }[];
+    .all(start, end) as { category_id: number | null; date: string; amount: number; currency: string }[];
   const map = new Map<number | null, number>();
-  for (const r of rows) map.set(r.category_id, (map.get(r.category_id) ?? 0) - toBase(r.amount, r.currency, fx));
+  for (const r of rows) map.set(r.category_id, (map.get(r.category_id) ?? 0) - Math.round(r.amount * fxOn(r.currency, r.date)));
   return map;
 }
 

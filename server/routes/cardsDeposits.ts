@@ -73,6 +73,7 @@ cardsDeposits.put("/cpf", async (c) => {
       day: z.number().int().min(1).max(28),
       since: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
       asIncome: z.boolean().default(false),
+      otherDeductions: zCents.min(0).max(1000_00).default(0),
     }),
   );
   saveCpfSettings(s);

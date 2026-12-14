@@ -205,7 +205,9 @@ month's contribution:
 
 - **From take-home salary** (default): 37% of gross wages (20% employee + 17%
   employer, age 55 and below), capped at the monthly Ordinary Wage ceiling
-  ($8,000 from 2026). Gross is worked back from your take-home.
+  ($8,000 from 2026). Gross is worked back from your take-home, adding back any
+  other monthly payslip deductions you enter (CDAC / SINDA / MBMF / ECF), and
+  rounded as CPF does (total to the dollar, your share rounded down).
 - **Fixed amount**: use this if you're over 55 or it doesn't match your CPF statement.
 
 Bonuses (additional wages) aren't included. Contributions only grow net worth
@@ -233,7 +235,9 @@ unless you tick *count as income*.
   To fix a trade (e.g. a wrong price from an import), open the holding on the
   Portfolio page and use the pencil next to the trade.
 - **Currencies**: prices and average cost are shown in the stock's own currency
-  (e.g. US$), and every total is converted to your base currency (S$) at today's rates.
+  (e.g. US$). Values are converted to your base currency (S$) at today's rates;
+  cost basis, realised gains and dividends at the rate of the day they happened,
+  so profit includes currency gains and losses.
 - **Fees** come from importing your broker statement (**Inbox & Imports → Import
   files → Broker**). It fills in fees on trades you typed by hand. Alternatively,
   **Reconcile** the app's cash balance and the difference is booked as fees.
@@ -346,7 +350,8 @@ See [`.env.example`](.env.example). Key settings:
 ## Notes & limitations
 
 - Amounts are stored as integer minor units; 0- or 3-decimal currencies (JPY, KWD) aren't specially handled yet.
-- Aggregates convert foreign-currency transactions at the **current** FX rate.
+- Cash flow converts foreign-currency transactions at the rate of their day (daily
+  rates are kept from price refreshes and history rebuilds; before any are kept, today's rate).
 - Prices come from Yahoo Finance's public chart endpoint. If it changes or rate-limits, set manual prices or swap the provider in `server/services/prices.ts`.
 - CPF maths covers ordinary wages for ages 55 and below; use a fixed amount otherwise.
 - Money Manager and Moomoo export formats aren't documented publicly. If an import misreads a file, please open an issue with an anonymised sample.

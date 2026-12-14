@@ -144,7 +144,12 @@ system.get("/export/transactions.csv", (c) => {
        FROM transactions t JOIN accounts a ON a.id = t.account_id LEFT JOIN categories k ON k.id = t.category_id ORDER BY t.date`,
     )
     .all() as Record<string, unknown>[];
-  const esc = (v: unknown) => (v == null ? "" : /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
+  // Text starting with = + - @ (or tab / CR) would run as a formula in Excel / Sheets: prefix it with '. Numbers stay as they are.
+  const safe = (v: unknown) => (typeof v === "string" && /^[=+\-@\t\r]/.test(v) ? `'${v}` : v);
+  const esc = (raw: unknown) => {
+    const v = safe(raw);
+    return v == null ? "" : /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v);
+  };
   const header = ["date", "account", "currency", "amount", "kind", "category", "merchant", "note", "source"];
   const csv = [header.join(","), ...rows.map((r) => header.map((h) => esc(r[h])).join(","))].join("\n");
   c.header("Content-Type", "text/csv");

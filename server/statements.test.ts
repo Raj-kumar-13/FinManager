@@ -288,6 +288,29 @@ describe("statement reconcile", () => {
     expect(parseUobCard(lines)!.sections[0].rows.find((r) => r.amount === -500)!.id).toBe(transit[0].id); // stable on re-import
   });
 
+  it("a statement dated at a month end covers the whole month (31 Mar → from 1 Mar)", () => {
+    const lines = card();
+    for (const l of lines) for (const it of l.items) if (it.s === "06 JAN 2035") it.s = "31 MAR 2035";
+    expect(parseUobCard(lines)!.period).toEqual({ from: "2035-03-01", to: "2035-03-31" });
+  });
+
+  it("removing a transfer that isn't on the statement removes both legs (undo restores both)", () => {
+    const cardId = account("Leg Card", "UOB", "credit_card", -20000);
+    const bankId = account("Leg Bank", "OCBC", "checking");
+    const tid = "leg-transfer-test";
+    const leg = (acc: number, amt: number) =>
+      Number(db.prepare("INSERT INTO transactions(date, account_id, amount, merchant, kind, transfer_id) VALUES ('2034-12-28', ?, ?, 'Moved', 'transfer', ?)").run(acc, amt, tid).lastInsertRowid);
+    const onCard = leg(cardId, 500_00);
+    leg(bankId, -500_00);
+    const stmt = parseUobCard(card())!;
+    const p = previewStatement(stmt, "jan.pdf", { accountId: cardId });
+    expect(p.missing.map((m) => m.id)).toContain(onCard);
+    const r = commitStatement(stmt, "jan.pdf", { accountId: cardId, section: "4444", skip: [], restore: [], keep: [], remove: [onCard], merchants: {} });
+    expect(db.prepare("SELECT COUNT(*) n FROM transactions WHERE transfer_id = ?").get(tid)).toEqual({ n: 0 });
+    undoBatch(r.batchId);
+    expect(db.prepare("SELECT COUNT(*) n FROM transactions WHERE transfer_id = ?").get(tid)).toEqual({ n: 2 });
+  });
+
   it("rejects an account in another currency", () => {
     const usd = Number(db.prepare("INSERT INTO accounts(name, type, currency) VALUES ('USD card', 'credit_card', 'USD')").run().lastInsertRowid);
     expect(() => previewStatement(parseUobCard(card())!, "jan.pdf", { accountId: usd })).toThrow(/SGD/);

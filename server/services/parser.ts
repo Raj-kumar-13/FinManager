@@ -55,11 +55,13 @@ const MONTHS: Record<string, number> = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5,
 
 /** Parses the date formats banks actually use. Day-first for numeric dates (SG/UK/AU convention). */
 export function parseLooseDate(raw: string | undefined | null, fallback?: string): string | null {
-  const fb = fallback ? localDate(new Date(fallback)) : null;
+  // An unparseable fallback (e.g. "Today 10:32" from a webhook) is ignored rather than throwing.
+  const fbTime = fallback ? Date.parse(fallback) : NaN;
+  const fb = Number.isFinite(fbTime) ? localDate(new Date(fbTime)) : null;
   if (!raw) return fb;
   const s = raw.trim();
   const pad = (n: number) => String(n).padStart(2, "0");
-  const year = (y?: string) => (!y ? new Date(fallback ?? Date.now()).getFullYear() : y.length === 2 ? 2000 + Number(y) : Number(y));
+  const year = (y?: string) => (!y ? new Date(Number.isFinite(fbTime) ? fbTime : Date.now()).getFullYear() : y.length === 2 ? 2000 + Number(y) : Number(y));
   // A real calendar date or nothing (e.g. 31 Feb or a 13th month falls back).
   const ymd = (y: number, mo: number, d: number) => {
     const dt = new Date(Date.UTC(y, mo - 1, d));
@@ -144,17 +146,18 @@ export function applyRule(rule: Pick<RuleRow, "name" | "pattern" | "direction" |
 // ── Strategy 2: generic heuristic (works on many alert formats) ───────────
 function heuristic(email: EmailInput): ParseResult | null {
   const text = boundedText(email);
-  const amt = text.match(/\b(SGD|USD|EUR|GBP|MYR|AUD|S\$|US\$|\$)\s?([\d,]+\.\d{2})\b/i);
+  // `\b` can't precede a bare "$" (no word character before it), so currency codes and symbols are anchored separately.
+  const amt = text.match(/(?:\b(SGD|USD|EUR|GBP|MYR|AUD)|(?<![A-Za-z0-9])(S\$|US\$|\$))\s?([\d,]+\.\d{2})\b/i);
   if (!amt) return null;
   const merchant = cleanMerchant(
     text.match(/\b(?:at|to|merchant[:\s]+)\s+([A-Z0-9][A-Za-z0-9 &'*.\-/]{2,40}?)(?=\s+(?:on|using|with|via|from)\b|[.\n,]|$)/)?.[1],
   );
   const credit = /\b(received|credited|incoming|refund|deposit)\b/i.test(text);
-  const cents = parseAmountToCents(amt[2])!;
+  const cents = parseAmountToCents(amt[3])!;
   return {
     ok: true,
     amount: credit ? cents : -cents,
-    currency: normCurrency(amt[1]) ?? config.baseCurrency,
+    currency: normCurrency(amt[1] ?? amt[2]) ?? config.baseCurrency,
     merchant,
     date: parseLooseDate(text.match(/\b(\d{1,2}\s+[A-Za-z]{3}[a-z]*\s*\d{0,4}|\d{1,2}\/\d{1,2}\/\d{2,4}|\d{4}-\d{2}-\d{2})\b/)?.[1], email.date),
     accountId: null,

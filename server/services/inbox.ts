@@ -90,10 +90,11 @@ export function approveInboxItem(id: number, o: ApproveOverrides) {
     const acct = db.prepare("SELECT type, currency FROM accounts WHERE id = ?").get(accountId) as { type: string; currency: string } | undefined;
     if (!acct) throw new HttpError(400, "Account not found");
     // An alert in another currency (USD 100 on an SGD card) is booked in the account's currency at today's rate,
-    // unless the amount was typed in by hand.
+    // unless a different amount was typed in by hand (the review screen sends the alert's amount back unchanged).
     let booked = amount;
     let note = o.note ?? "";
-    if (o.amount === undefined && item.currency && item.currency !== acct.currency) {
+    const typed = o.amount !== undefined && o.amount !== item.amount;
+    if (!typed && item.currency && item.currency !== acct.currency) {
       const fx = fxRates();
       booked = Math.round((amount * (fx[item.currency] ?? 1)) / (fx[acct.currency] ?? 1));
       note ||= `${item.currency} ${(Math.abs(amount) / 100).toFixed(2)} at today's rate`;
