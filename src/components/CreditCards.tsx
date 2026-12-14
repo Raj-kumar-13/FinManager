@@ -83,6 +83,11 @@ export function CreditCardTile({ c, onEdit, action, onOpen }: { c: CardSummary; 
             {s.status === "paid" || s.status === "nothing" ? <CircleCheck className="size-3" /> : s.status === "overdue" ? <CircleAlert className="size-3" /> : <CalendarClock className="size-3" />}
             {dueText(c)}
           </Badge>
+          {s.cashback > 0 && (
+            <div className="mt-1 text-[11px] text-subtle">
+              after <Money cents={s.cashback} currency={c.currency} tone="pos" /> cashback credited
+            </div>
+          )}
         </div>
         <div>
           <div className="text-[11px] font-medium text-subtle">This cycle so far</div>

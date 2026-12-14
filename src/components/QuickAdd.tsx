@@ -35,7 +35,7 @@ export function QuickAdd() {
           { value: "trade", label: "Trade" },
         ]}
       />
-      {open && (tab === "expense" || tab === "income" ? <TxForm key={tab} kind={tab} accountId={quickAdd?.accountId} onDone={closeQuickAdd} /> : tab === "transfer" ? <TransferForm onDone={closeQuickAdd} /> : <TradeForm onDone={closeQuickAdd} />)}
+      {open && (tab === "expense" || tab === "income" ? <TxForm key={tab} kind={tab} accountId={quickAdd?.accountId} date={quickAdd?.date} onDone={closeQuickAdd} /> : tab === "transfer" ? <TransferForm onDone={closeQuickAdd} /> : <TradeForm onDone={closeQuickAdd} />)}
     </Modal>
   );
 }
@@ -87,7 +87,7 @@ function defaultAccount(accounts: Account[] | undefined, kind: "expense" | "inco
   return (usable.find((a) => a.id === last) ?? usable.find((a) => (kind === "expense" ? a.type === "credit_card" || a.type === "checking" : a.type === "checking")) ?? usable[0])?.id;
 }
 
-function TxForm({ kind, onDone, accountId: presetAccount }: { kind: "expense" | "income"; onDone: () => void; accountId?: number }) {
+function TxForm({ kind, onDone, accountId: presetAccount, date: presetDate }: { kind: "expense" | "income"; onDone: () => void; accountId?: number; date?: string }) {
   const accounts = useAccounts().data;
   const allCategories = useCategories().data;
   const [amount, setAmount] = useState("");
@@ -95,7 +95,7 @@ function TxForm({ kind, onDone, accountId: presetAccount }: { kind: "expense" | 
   const [categoryId, setCategoryId] = useState<number | null>(null);
   const [touchedCategory, setTouchedCategory] = useState(false);
   const [accountId, setAccountId] = useState<number | undefined>(presetAccount);
-  const [date, setDate] = useState(localToday());
+  const [date, setDate] = useState(presetDate ?? localToday());
   const [note, setNote] = useState("");
   const [showSuggest, setShowSuggest] = useState(false);
   const merchantRef = useRef<HTMLInputElement>(null);
@@ -263,7 +263,7 @@ function TransferForm({ onDone }: { onDone: () => void }) {
   }, [accounts, from, preset.toAccountId]);
   const [amount, setAmount] = useState(preset.amount ? (preset.amount / 100).toFixed(2) : "");
   const [toAmount, setToAmount] = useState("");
-  const [date, setDate] = useState(localToday());
+  const [date, setDate] = useState(preset.date ?? localToday());
   const [note, setNote] = useState(preset.note ?? "");
   const fromA = accounts.find((a) => a.id === from);
   const toA = accounts.find((a) => a.id === to);
@@ -359,7 +359,7 @@ export function TradeForm({ onDone, trade }: { onDone: () => void; trade?: Trade
   const [px, setPx] = useState(trade ? String(trade.price) : "");
   const [fees, setFees] = useState(trade?.fees ? String(trade.fees) : "");
   const [note, setNote] = useState(trade?.note ?? "");
-  const [date, setDate] = useState(trade?.date ?? localToday());
+  const [date, setDate] = useState(trade?.date ?? quickAdd?.date ?? localToday());
   const [currency, setCurrency] = useState("");
   const [debounced, setDebounced] = useState(symbol);
   useEffect(() => {

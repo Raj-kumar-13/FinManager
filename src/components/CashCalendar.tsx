@@ -2,8 +2,10 @@ import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type Category, type Transaction } from "@/lib/api";
 import { useTransactions } from "@/lib/queries";
+import { useUI } from "@/lib/store";
+import { Plus } from "lucide-react";
 import { localToday, money } from "@/lib/format";
-import { Card, CardHeader, Money, Skeleton, cx } from "./ui";
+import { Button, Card, CardHeader, Money, Skeleton, cx } from "./ui";
 import { Ledger } from "./Ledger";
 
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -16,6 +18,7 @@ export function CashCalendar({ month, categories, onEdit, accountId }: { month: 
   const txs = useTransactions({ month, accountId, flow: 1 });
   const today = localToday();
   const [picked, setPicked] = useState<string | null>(null);
+  const { openQuickAdd } = useUI();
   useEffect(() => setPicked(null), [month, accountId]); // a day from another month would show nothing
   const byDate = useMemo(() => new Map((q.data?.days ?? []).map((d) => [d.date, d])), [q.data]);
   const days = q.data?.days ?? [];
@@ -95,6 +98,13 @@ export function CashCalendar({ month, categories, onEdit, accountId }: { month: 
       <Card className="overflow-hidden">
         <CardHeader
           title={picked ? new Date(`${picked}T12:00:00`).toLocaleDateString("en-SG", { weekday: "long", day: "numeric", month: "short" }) : "Pick a day"}
+          action={
+            picked && picked <= today ? (
+              <Button size="sm" variant="ghost" onClick={() => openQuickAdd({ date: picked, accountId })} aria-label="Add a transaction on this day">
+                <Plus className="size-3.5" /> Add
+              </Button>
+            ) : undefined
+          }
           subtitle={
             picked && byDate.get(picked) ? (
               <>
@@ -112,7 +122,7 @@ export function CashCalendar({ month, categories, onEdit, accountId }: { month: 
         />
         {picked ? (
           dayTxs.length ? (
-            <Ledger txs={dayTxs} loading={txs.isLoading} categories={categories} onEdit={onEdit} searching={false} />
+            <Ledger txs={dayTxs} loading={txs.isLoading} categories={categories} onEdit={onEdit} searching={false} onAdd={(date) => openQuickAdd({ date, accountId })} />
           ) : (
             <div className="px-5 pb-6 text-sm text-subtle">Nothing recorded on this day.</div>
           )

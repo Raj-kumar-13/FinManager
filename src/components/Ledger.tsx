@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { toast } from "sonner";
-import { ArrowLeftRight, ChevronDown, ReceiptText, Trash2 } from "lucide-react";
+import { ArrowLeftRight, ChevronDown, Plus, ReceiptText, Trash2 } from "lucide-react";
 import { del, patch, post, type Category, type Transaction } from "@/lib/api";
 import { useAccounts, useAction, useCategories } from "@/lib/queries";
 import { dateLabel, parseMoneyInput } from "@/lib/format";
@@ -10,8 +10,27 @@ import { CategoryIcon, SOURCE_META } from "./icons";
 import { CategoryMenu, CategoryPicker } from "./CategoryPicker";
 import { CashbackHint } from "./CashbackHint";
 
-/** `netAll`: the per-day net includes transfers (viewing one account, where they move its balance). */
-export function Ledger({ txs, loading, categories, onEdit, searching, netAll }: { txs?: Transaction[]; loading: boolean; categories: Category[]; onEdit: (t: Transaction) => void; searching: boolean; netAll?: boolean }) {
+/**
+ * `netAll`: the per-day net includes transfers (viewing one account, where they move its balance).
+ * `onAdd`: each date heading becomes a button that adds a transaction on that day.
+ */
+export function Ledger({
+  txs,
+  loading,
+  categories,
+  onEdit,
+  searching,
+  netAll,
+  onAdd,
+}: {
+  txs?: Transaction[];
+  loading: boolean;
+  categories: Category[];
+  onEdit: (t: Transaction) => void;
+  searching: boolean;
+  netAll?: boolean;
+  onAdd?: (date: string) => void;
+}) {
   const groups = useMemo(() => {
     const m = new Map<string, Transaction[]>();
     for (const t of txs ?? []) m.set(t.date, [...(m.get(t.date) ?? []), t]);
@@ -40,7 +59,20 @@ export function Ledger({ txs, loading, categories, onEdit, searching, netAll }: 
         return (
           <section key={date}>
             <div className="sticky top-0 z-10 flex items-center justify-between border-b border-border bg-surface/95 px-4 py-1.5 text-xs backdrop-blur">
-              <span className="font-medium text-muted">{dateLabel(date)}</span>
+              {onAdd ? (
+                <button
+                  type="button"
+                  onClick={() => onAdd(date)}
+                  className="group/add -mx-1.5 inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 font-medium text-muted hover:bg-surface-2 hover:text-fg"
+                  aria-label={`Add a transaction on ${dateLabel(date)}`}
+                  title="Add a transaction on this day"
+                >
+                  {dateLabel(date)}
+                  <Plus className="size-3.5 opacity-50 group-hover/add:opacity-100" />
+                </button>
+              ) : (
+                <span className="font-medium text-muted">{dateLabel(date)}</span>
+              )}
               {net !== 0 && <Money cents={net} sign className="text-subtle" />}
             </div>
             <ul>

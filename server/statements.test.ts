@@ -266,6 +266,28 @@ describe("statement reconcile", () => {
     expect(db.prepare("SELECT opening_balance b FROM accounts WHERE id = ?").get(cardId)).toEqual({ b: 0 });
   });
 
+  it("adds a statement's bus / MRT fares as one transaction", () => {
+    const lines = card();
+    // Three daily fares (one refunded in part) around the coffee row; the statement totals are adjusted to match.
+    const fares = [
+      line(1, 430, [61, "19 DEC"], [103, "17 DEC"], [149, "BUS/MRT 123456789 SINGAPORE"], [530, "2.10"]),
+      line(1, 400, [61, "21 DEC"], [103, "19 DEC"], [149, "BUS/MRT 123456789 SINGAPORE"], [530, "3.40"]),
+      line(1, 395, [61, "22 DEC"], [103, "20 DEC"], [149, "BUS/MRT 123456789 SINGAPORE"], [530, "0.50 CR"]),
+    ];
+    const at = lines.findIndex((l) => l.items.some((it) => it.s === "BOOKSHOP SINGAPORE"));
+    lines.splice(at, 0, ...fares);
+    for (const l of lines) for (const it of l.items) if (it.s === "95.50") it.s = "100.50";
+    const stmt = parseUobCard(lines)!;
+    const rows = stmt.sections[0].rows;
+    const transit = rows.filter((r) => /BUS\/MRT/.test(r.description));
+    expect(transit).toHaveLength(1);
+    expect(transit[0]).toMatchObject({ date: "2034-12-20", amount: -500 });
+    expect(transit[0].description).toBe("BUS/MRT · 3 charges on 3 days, 17 Dec – 20 Dec");
+    expect(rowMerchant("uob-card", transit[0])).toBe("Bus/MRT");
+    expect(stmt.sections[0].checks.every((c) => c.ok)).toBe(true);
+    expect(parseUobCard(lines)!.sections[0].rows.find((r) => r.amount === -500)!.id).toBe(transit[0].id); // stable on re-import
+  });
+
   it("rejects an account in another currency", () => {
     const usd = Number(db.prepare("INSERT INTO accounts(name, type, currency) VALUES ('USD card', 'credit_card', 'USD')").run().lastInsertRowid);
     expect(() => previewStatement(parseUobCard(card())!, "jan.pdf", { accountId: usd })).toThrow(/SGD/);

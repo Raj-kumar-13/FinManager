@@ -169,12 +169,43 @@ export function parseUobCard(lines: PdfLine[]): Statement | null {
     institution: "UOB",
     period: { from, to: stmtDate },
     sections: [...sections.values()].map((s) => {
-      const rows = keyRows("uob-card", s.key, s.rows);
+      const rows = keyRows("uob-card", s.key, groupTransit(s.rows, stmtDate!));
       const sum = rows.reduce((a, r) => a + r.amount, 0);
       const checks = [totalsCheck("Previous balance + transactions = new balance", s.closing, (s.opening ?? 0) + sum)];
       return { ...s, rows, checks };
     }),
   };
+}
+
+/** "BUS/MRT 123456789 SINGAPORE" — public-transport fares (SimplyGo), one line per day. */
+const TRANSIT = /^BUS\s*\/\s*MRT\b/i;
+export const TRANSIT_MERCHANT = "Bus/MRT";
+
+/**
+ * Daily bus / MRT fares are one transaction per statement: dated on the last trip day, for the total
+ * (refunds / CR lines included). The statement date in the key keeps it stable across re-imports.
+ */
+const dm = (d: string) => `${Number(d.slice(8))} ${Object.keys(MONTHS)[Number(d.slice(5, 7)) - 1][0]}${Object.keys(MONTHS)[Number(d.slice(5, 7)) - 1].slice(1).toLowerCase()}`;
+
+function groupTransit(rows: Omit<StatementRow, "id">[], stmtDate: string): Omit<StatementRow, "id">[] {
+  const fares = rows.filter((r) => TRANSIT.test(r.description));
+  if (fares.length < 2) return rows;
+  const dates = fares.map((r) => r.date).sort();
+  const lastFare = fares.reduce((a, r) => (r.date >= a.date ? r : a));
+  const days = new Set(dates).size;
+  const merged: Omit<StatementRow, "id"> = {
+    date: lastFare.date,
+    postDate: fares.map((r) => r.postDate ?? r.date).sort().at(-1) ?? null,
+    description: `BUS/MRT · ${fares.length} charges on ${days} day${days === 1 ? "" : "s"}, ${dm(dates[0])} – ${dm(dates.at(-1)!)}`,
+    detail: [],
+    ref: `transit:${stmtDate}`,
+    amount: fares.reduce((a, r) => a + r.amount, 0),
+    balance: null,
+  };
+  // Keep it where the last fare was, so the statement order still reads naturally.
+  const out = rows.filter((r) => !TRANSIT.test(r.description) || r === lastFare);
+  out[out.indexOf(lastFare)] = merged;
+  return out;
 }
 
 // ── UOB deposit account ───────────────────────────────────────────────────
@@ -313,6 +344,7 @@ export function rowMerchant(format: StatementFormat, r: Pick<StatementRow, "desc
     if (/^Bill Payment/i.test(r.description) && who) return `Bill payment · ${who.replace(/^mBK-/i, "")}`;
     return (who ?? r.description).slice(0, 80);
   }
+  if (format === "uob-card" && TRANSIT.test(r.description)) return TRANSIT_MERCHANT;
   const cleaned = r.description
     .replace(/\s+(SINGAPORE|SGP|SG)(\s+\d+)?$/i, "")
     .split(" ")

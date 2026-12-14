@@ -12,6 +12,8 @@ export interface QuickAddPreset {
   amount?: number;
   note?: string;
   tradeType?: "buy" | "sell" | "dividend";
+  /** Prefilled date (e.g. a day clicked in Cash flow). */
+  date?: string;
 }
 
 interface UI {

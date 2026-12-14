@@ -162,6 +162,12 @@ On a card, **Set up cashback tracking** and pick how cashback is paid:
   an extra rate and a cap, added on top of the base or instead of it.
 
 The card shows cashback so far, the tier you're on and each month's progress.
+Those figures are **estimates**. To record what the bank actually pays, add the
+credit as **income on the card** in a category with "cashback" in its name (e.g.
+*Base Cashback* and *Additional Cashback*). A period's actual cashback is what you
+book in the period after it (UOB pays a quarter's cashback during the next one),
+shown next to the estimate. Cashback credited after a statement closes also
+lowers that statement's amount due.
 When you add an expense, FinManager tells you if that card and category earn a
 bonus (and how much bonus is left), or which other card would. Templates fill
 in the structure only — enter the rates and caps from your card's current terms.
@@ -255,6 +261,8 @@ unless you tick *count as income*.
     bill payments come pre-set as transfers, paired with the matching row on your
     other account; if that account has no such row yet, it's created there. Only
     a clean name is saved, not the bank's reference codes.
+    On UOB card statements, the daily **BUS/MRT** fares are added as one
+    *Bus/MRT* transaction per statement (their total, on the last trip day).
   - **Different**: same transaction with another date or amount (an email alert
     in another currency, a typo). Corrected to the statement's values.
   - **Not on the statement**: ledger rows in that period the bank doesn't have,

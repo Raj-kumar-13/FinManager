@@ -69,6 +69,9 @@ export interface CashbackPeriod {
   daysLeft: number | null;
   projected: number | null;
   projectedSpend: number | null;
+  /** Actually credited for this period (cashback-category income in the following period); null = not credited yet. */
+  received: number | null;
+  receivedBy: { name: string; amount: number }[];
 }
 
 export interface CardCashback {
@@ -83,4 +86,6 @@ export interface CardCashback {
   history: CashbackPeriod[]; // newest first, up to 4 closed periods
   ytd: number;
   ytdSpend: number;
+  /** Cashback actually credited to the card this calendar year. */
+  ytdReceived: number;
 }

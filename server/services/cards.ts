@@ -44,12 +44,25 @@ interface CardRow {
   credit_limit: number;
 }
 
+/**
+ * Categories that record cashback actually credited (e.g. "Base Cashback", "Additional Cashback"): any category
+ * with "cashback" in its name, plus its subcategories.
+ */
+export function cashbackCategoryIds() {
+  const named = (db.prepare("SELECT id, name FROM categories").all() as { id: number; name: string }[]).filter((c) => /cash\s*-?\s*back/i.test(c.name)).map((c) => c.id);
+  if (!named.length) return [];
+  const ph = named.map(() => "?").join(",");
+  return [...new Set([...named, ...(db.prepare(`SELECT id FROM categories WHERE parent_id IN (${ph})`).all(...named) as { id: number }[]).map((r) => r.id)])];
+}
+
 export function cardSummaries(ref = today()) {
   const cards = db
     .prepare("SELECT id, name, institution, currency, color, opening_balance, statement_day, due_day, credit_limit FROM accounts WHERE type = 'credit_card' AND archived = 0 ORDER BY sort, id")
     .all() as CardRow[];
   const balanceAt = db.prepare("SELECT COALESCE(SUM(amount), 0) s FROM transactions WHERE account_id = ? AND date <= ?");
   const paymentsBetween = db.prepare("SELECT COALESCE(SUM(amount), 0) s FROM transactions WHERE account_id = ? AND kind = 'transfer' AND amount > 0 AND date > ? AND date <= ?");
+  // Cashback (and other income) credited to the card after the statement closed also pays the bill down.
+  const creditsBetween = db.prepare("SELECT COALESCE(SUM(amount), 0) s FROM transactions WHERE account_id = ? AND kind = 'income' AND amount > 0 AND date > ? AND date <= ?");
   const spendBetween = db.prepare("SELECT COALESCE(-SUM(amount), 0) s, COUNT(*) n FROM transactions WHERE account_id = ? AND kind = 'expense' AND date > ? AND date <= ?");
   const topCats = db.prepare(
     `SELECT k.name, k.icon, -SUM(t.amount) s FROM transactions t LEFT JOIN categories k ON k.id = t.category_id
@@ -78,7 +91,8 @@ export function cardSummaries(ref = today()) {
     const due = dueDateFor(closed, sd, c.due_day);
     const statementBalance = -(c.opening_balance + one(balanceAt, c.id, closed));
     const paidSince = one(paymentsBetween, c.id, closed, ref);
-    const amountDue = Math.max(0, statementBalance - paidSince);
+    const cashbackSince = one(creditsBetween, c.id, closed, ref);
+    const amountDue = Math.max(0, statementBalance - paidSince - cashbackSince);
     const cycle = spendBetween.get(c.id, closed, ref) as { s: number; n: number };
     const status: "nothing" | "paid" | "due" | "overdue" = statementBalance <= 0 ? "nothing" : amountDue === 0 ? "paid" : ref > due ? "overdue" : "due";
 
@@ -96,7 +110,7 @@ export function cardSummaries(ref = today()) {
       configured: true as const,
       statementDay: c.statement_day,
       dueDay: c.due_day,
-      lastStatement: { closed, opened: addDays(prevClosed, 1), balance: statementBalance, paid: paidSince, due: amountDue, dueDate: due, status, daysToDue: daysBetween(ref, due) },
+      lastStatement: { closed, opened: addDays(prevClosed, 1), balance: statementBalance, paid: paidSince, cashback: cashbackSince, due: amountDue, dueDate: due, status, daysToDue: daysBetween(ref, due) },
       currentCycle: { from: addDays(closed, 1), closes: nextClose, spent: cycle.s, count: cycle.n, daysLeft: daysBetween(ref, nextClose), top: topCats.all(c.id, closed, ref) as { name: string | null; icon: string | null; s: number }[] },
       history,
     };

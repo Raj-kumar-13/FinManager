@@ -76,6 +76,8 @@ export interface CardCycle {
   opened: string;
   balance: number;
   paid: number;
+  /** Cashback / income credited to the card since the statement closed; it lowers `due`. */
+  cashback: number;
   due: number;
   dueDate: string;
   status: "nothing" | "paid" | "due" | "overdue";

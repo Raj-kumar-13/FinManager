@@ -159,8 +159,22 @@ function Overview({ cb, onEdit }: { cb: CardCashback; onEdit: () => void }) {
               </div>
             )}
             <div className="mt-0.5">
-              This year <Money cents={cb.ytd} currency={cur} className="font-semibold text-fg" />
+              This year: received <Money cents={cb.ytdReceived} currency={cur} className="font-semibold text-fg" /> · estimated <Money cents={cb.ytd} currency={cur} />
             </div>
+            {cb.history[0] && (
+              <div className="mt-0.5">
+                {shortPeriod(cb.history[0])}:{" "}
+                {cb.history[0].received != null ? (
+                  <>
+                    received <Money cents={cb.history[0].received} currency={cur} className="font-semibold text-fg" />
+                    {cb.history[0].receivedBy.length > 1 && ` (${cb.history[0].receivedBy.map((x) => `${x.name} ${fmt(x.amount, cur)}`).join(" + ")})`}
+                  </>
+                ) : (
+                  "not credited yet"
+                )}{" "}
+                · est. <Money cents={cb.history[0].cashback} currency={cur} />
+              </div>
+            )}
           </div>
         </div>
         {p.cap != null && (
@@ -307,10 +321,15 @@ function History({ cb }: { cb: CardCashback }) {
               <div className={cx("relative w-full rounded-t-[3px]", p.open ? "bg-accent/35" : "bg-accent/80")} style={{ height: `${Math.max(2, (p.cashback / max) * 100)}%` }} />
             </div>
             <div className="w-full truncate text-center text-[10px] text-subtle">{p.open ? "Now" : shortPeriod(p)}</div>
+            <div className="w-full truncate text-center text-[10px]" title="Actually credited for this period">
+              {p.received != null ? <Money cents={p.received} currency={cb.currency} tone="pos" /> : <span className="text-subtle">—</span>}
+            </div>
           </div>
         ))}
       </div>
-      <p className="mt-2 text-[10px] text-subtle">Dashed outline: cashback missed because a minimum wasn't met. Lighter bar: current period so far.</p>
+      <p className="mt-2 text-[10px] text-subtle">
+        Bars are estimates from your rules; the green figure under each is what was actually credited (income in your cashback categories during the following period). Dashed outline: cashback missed because a minimum wasn't met. Lighter bar: current period so far.
+      </p>
     </section>
   );
 }

@@ -271,11 +271,19 @@ function AccountStats({
           <Stat label="Spent" value={<Money cents={t.m.spent} currency={currency} />} sub="Purchases less refunds" />
           <Stat label="Payments" value={<Money cents={t.paymentsIn} currency={currency} tone="pos" />} sub="Bills paid to the card" />
           <Stat label="Balance owed" highlight value={<Money cents={owed} currency={currency} tone={owed > 0 ? "neg" : "pos"} />} sub={cardSub} />
-          <Stat
-            label="Estd. cashback"
-            value={cbPeriod ? <Money cents={cbPeriod.cashback} currency={currency} tone={cbPeriod.cashback > 0 ? "pos" : "muted"} /> : <span className="text-muted">—</span>}
-            sub={cbSub}
-          />
+          {cbPeriod?.received != null ? (
+            <Stat
+              label="Cashback received"
+              value={<Money cents={cbPeriod.received} currency={currency} tone={cbPeriod.received > 0 ? "pos" : "muted"} />}
+              sub={`${cbPeriod.label} · estimated ${money(cbPeriod.cashback, { currency })}`}
+            />
+          ) : (
+            <Stat
+              label="Estd. cashback"
+              value={cbPeriod ? <Money cents={cbPeriod.cashback} currency={currency} tone={cbPeriod.cashback > 0 ? "pos" : "muted"} /> : <span className="text-muted">—</span>}
+              sub={cbSub}
+            />
+          )}
         </>
       ) : (
         <>
@@ -475,7 +483,15 @@ function TransactionsView({ months, categories, incomeCats, loading, accountId }
               )}
             </div>
           </div>
-          <Ledger txs={ledgerTxs} loading={txs.isLoading} categories={allCats} onEdit={setEditing} searching={!!debounced} netAll={!!accountId} />
+          <Ledger
+            txs={ledgerTxs}
+            loading={txs.isLoading}
+            categories={allCats}
+            onEdit={setEditing}
+            searching={!!debounced}
+            netAll={!!accountId}
+            onAdd={(date) => openQuickAdd({ date, accountId })}
+          />
         </Card>
       </div>
       <Modal open={!!editing} onOpenChange={(o) => !o && setEditing(null)} title="Edit transaction">

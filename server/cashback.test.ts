@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { db } from "./db.js";
 import type { z } from "zod";
+import { cardSummaries } from "./services/cards.js";
 import { cashbackFor, periodFor, rewardRulesSchema, saveRewards, type RewardRules } from "./services/cashback.js";
 
 const card = (name: string, statementDay: number | null = null) =>
@@ -153,5 +154,46 @@ describe("spend tiers (UOB One style)", () => {
     expect(q3.tier!.index).toBeNull();
     expect(q3.cashback).toBe(0);
     expect(q3.minSpend!.checks.map((x) => x.status)).toEqual(["met", "missed", "met"]);
+  });
+});
+
+describe("cashback actually credited", () => {
+  const income = (name: string) => Number(db.prepare("INSERT INTO categories(name, group_name, kind, icon, sort) VALUES (?, 'cb', 'income', 'tag', 999)").run(name).lastInsertRowid);
+  const base = income("Base Cashback");
+  const extra = income("Additional Cashback");
+
+  it("is the cashback-category income booked in the period after, next to the estimate", () => {
+    const id = card("cb-received");
+    saveRewards(id, rules({ period: "quarter", baseRate: 0.01 }));
+    tx(id, "2026-08-10", -1000_00); // Q3 spend → estimated 10.00
+    tx(id, "2026-10-25", 5_00, base, "UOB cashback", "income");
+    tx(id, "2026-10-25", 7_00, extra, "UOB cashback", "income");
+    const cb = cashbackFor(id, "2026-11-20");
+    expect(cb.current!.received).toBeNull(); // Q4 still open
+    const q3 = cb.history[0];
+    expect(q3).toMatchObject({ from: "2026-07-01", cashback: 10_00, received: 12_00 });
+    expect(q3.receivedBy).toEqual([
+      { name: "Base Cashback", amount: 5_00 },
+      { name: "Additional Cashback", amount: 7_00 },
+    ]);
+    expect(cb.history[1].received).toBe(0); // Q2: Q3 is over and nothing came in
+    expect(cb.ytdReceived).toBe(12_00);
+  });
+
+  it("not yet credited while the following period is still running", () => {
+    const id = card("cb-pending");
+    saveRewards(id, rules({ period: "quarter", baseRate: 0.01 }));
+    tx(id, "2026-08-10", -500_00);
+    expect(cashbackFor(id, "2026-10-15").history[0].received).toBeNull();
+  });
+
+  it("cashback credited after the statement closes lowers the amount due", () => {
+    const id = Number(db.prepare("INSERT INTO accounts(name, type, currency, opening_balance, statement_day, due_day) VALUES ('cb-bill', 'credit_card', 'SGD', 0, 6, 28)").run().lastInsertRowid);
+    tx(id, "2026-10-20", -100_00);
+    tx(id, "2026-11-10", 15_00, base, "UOB cashback", "income");
+    tx(id, "2026-11-12", 50_00, null, "Payment", "transfer");
+    const s = cardSummaries("2026-11-20").find((c) => c.id === id)!;
+    if (!s.configured) throw new Error("card not configured");
+    expect(s.lastStatement).toMatchObject({ closed: "2026-11-05", balance: 100_00, paid: 50_00, cashback: 15_00, due: 35_00, status: "due" });
   });
 });

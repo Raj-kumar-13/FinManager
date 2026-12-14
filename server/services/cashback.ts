@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { db } from "../db.js";
 import { HttpError } from "./inbox.js";
-import { closingDay, statementDate } from "./cards.js";
+import { cashbackCategoryIds, closingDay, statementDate } from "./cards.js";
 import { today } from "./ledger.js";
 
 /**
@@ -160,6 +160,12 @@ export interface PeriodResult extends Period {
   daysLeft: number | null;
   projected: number | null; // open period: cashback at the current pace
   projectedSpend: number | null;
+  /**
+   * Cashback actually credited for this period: income on the card in the cashback categories, booked during the
+   * following period (banks pay a period's cashback after it ends). null = not credited yet / period still open.
+   */
+  received: number | null;
+  receivedBy: { name: string; amount: number }[];
 }
 
 /** Expand category ids to include subcategories of any parent in the list. */
@@ -323,6 +329,8 @@ export function computePeriod(c: Compiled, p: Period, txs: Tx[], ref: string): P
     daysLeft,
     projected,
     projectedSpend,
+    received: null,
+    receivedBy: [],
   };
 }
 
@@ -348,7 +356,7 @@ export function parseRules(json: string | null): RewardRules | null {
 export function cardCashback(card: CardRow, ref = today()) {
   const rules = parseRules(card.rewards);
   const base = { cardId: card.id, name: card.name, currency: card.currency, rules, period: rules?.period ?? null, cycleFallback: rules?.period === "cycle" && !card.statement_day };
-  if (!rules) return { ...base, current: null, history: [] as PeriodResult[], ytd: 0, ytdSpend: 0 };
+  if (!rules) return { ...base, current: null, history: [] as PeriodResult[], ytd: 0, ytdSpend: 0, ytdReceived: 0 };
 
   const c = compile(rules);
   // statement_day is the day a new cycle starts; periods work on the closing day.
@@ -366,6 +374,26 @@ export function cardCashback(card: CardRow, ref = today()) {
     .prepare("SELECT date, amount, category_id, merchant FROM transactions WHERE account_id = ? AND kind = 'expense' AND date BETWEEN ? AND ? ORDER BY date")
     .all(card.id, from, current.to) as Tx[];
   const results = periods.map((p) => computePeriod(c, p, txs, ref));
+
+  // What was actually credited: cashback-category income (any income on the card if no such category exists).
+  const cbCats = cashbackCategoryIds();
+  const credits = db
+    .prepare(
+      `SELECT t.date, t.amount, COALESCE(k.name, 'Cashback') name FROM transactions t LEFT JOIN categories k ON k.id = t.category_id
+       WHERE t.account_id = ? AND t.kind = 'income' AND t.amount > 0 AND t.date > ? ${cbCats.length ? `AND t.category_id IN (${cbCats.join(",")})` : ""} ORDER BY t.date`,
+    )
+    .all(card.id, from) as { date: string; amount: number; name: string }[];
+  results.forEach((r, i) => {
+    if (i === 0) return; // still open: nothing can be credited for it yet
+    const next = results[i - 1]; // the period after r
+    const rows = credits.filter((x) => x.date > r.to && x.date <= next.to);
+    if (!rows.length && next.to >= ref) return; // not credited yet
+    const by = new Map<string, number>();
+    for (const x of rows) by.set(x.name, (by.get(x.name) ?? 0) + x.amount);
+    r.received = rows.reduce((a, x) => a + x.amount, 0);
+    r.receivedBy = [...by].map(([name, amount]) => ({ name, amount }));
+  });
+
   // Year to date: periods whose reward lands this year (they end this year), the open one so far included.
   const thisYear = results.filter((p) => p.to >= yearStart);
   return {
@@ -374,6 +402,8 @@ export function cardCashback(card: CardRow, ref = today()) {
     history: results.slice(1, 5),
     ytd: thisYear.reduce((a, p) => a + p.cashback, 0),
     ytdSpend: thisYear.reduce((a, p) => a + p.spend, 0),
+    /** Cashback actually credited to the card this calendar year. */
+    ytdReceived: credits.filter((x) => x.date >= yearStart && x.date <= ref).reduce((a, x) => a + x.amount, 0),
   };
 }
 export type CardCashback = ReturnType<typeof cardCashback>;
