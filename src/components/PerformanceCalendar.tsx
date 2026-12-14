@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import type { PerfDay } from "@/lib/api";
-import { localToday, money, moneyX, monthLabel, pct, shiftMonth } from "@/lib/format";
+import { MONTHS, localToday, money, moneyX, monthLabel, pct, shiftMonth } from "@/lib/format";
 import { Money, Segmented, cx } from "./ui";
 import { PnlBars } from "./charts";
 
@@ -12,7 +12,6 @@ interface Agg {
   days: number;
 }
 
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 /** Time-weighted: chain daily returns so deposits don't count as performance. */

@@ -1,10 +1,10 @@
-import { forwardRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { clsx } from "clsx";
 import { ArrowDownRight, ArrowUpRight, LoaderCircle, Minus, X } from "lucide-react";
 import { money, moneyX, pct } from "@/lib/format";
 
-export const cx = clsx;
+/** Join the truthy class names. */
+export const cx = (...c: unknown[]) => c.filter(Boolean).join(" ");
 
 // ── Surfaces ──────────────────────────────────────────────────────────────
 export function Card({ className, children, ...rest }: React.HTMLAttributes<HTMLDivElement>) {
@@ -92,33 +92,30 @@ export function DeltaBadge({ value, prev, kind = "pct", invert, suffix }: { valu
 
 // ── Buttons ───────────────────────────────────────────────────────────────
 type BtnVariant = "primary" | "secondary" | "ghost" | "danger" | "success";
-export const Button = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement> & { variant?: BtnVariant; size?: "sm" | "md" | "icon" | "lg"; loading?: boolean }>(
-  function Button({ variant = "secondary", size = "md", loading, className, children, disabled, ...rest }, ref) {
-    return (
-      <button
-        ref={ref}
-        disabled={disabled || loading}
-        className={cx(
-          "inline-flex items-center justify-center gap-1.5 rounded-lg font-medium transition-colors select-none disabled:pointer-events-none disabled:opacity-50",
-          size === "sm" && "h-7 px-2.5 text-xs",
-          size === "md" && "h-9 px-3.5 text-sm",
-          size === "lg" && "h-11 px-5 text-sm",
-          size === "icon" && "size-9",
-          variant === "primary" && "bg-accent text-white shadow-sm hover:brightness-110 active:brightness-95",
-          variant === "secondary" && "border border-border bg-surface-2 text-fg hover:border-border-strong hover:bg-surface-3",
-          variant === "ghost" && "text-muted hover:bg-surface-2 hover:text-fg",
-          variant === "danger" && "bg-neg/10 text-neg-fg hover:bg-neg/20",
-          variant === "success" && "bg-pos/12 text-pos-fg hover:bg-pos/20",
-          className,
-        )}
-        {...rest}
-      >
-        {loading && <LoaderCircle className="size-4 animate-spin" />}
-        {children}
-      </button>
-    );
-  },
-);
+export function Button({ variant = "secondary", size = "md", loading, className, children, disabled, ...rest }: ComponentProps<"button"> & { variant?: BtnVariant; size?: "sm" | "md" | "icon" | "lg"; loading?: boolean }) {
+  return (
+    <button
+      disabled={disabled || loading}
+      className={cx(
+        "inline-flex items-center justify-center gap-1.5 rounded-lg font-medium transition-colors select-none disabled:pointer-events-none disabled:opacity-50",
+        size === "sm" && "h-7 px-2.5 text-xs",
+        size === "md" && "h-9 px-3.5 text-sm",
+        size === "lg" && "h-11 px-5 text-sm",
+        size === "icon" && "size-9",
+        variant === "primary" && "bg-accent text-white shadow-sm hover:brightness-110 active:brightness-95",
+        variant === "secondary" && "border border-border bg-surface-2 text-fg hover:border-border-strong hover:bg-surface-3",
+        variant === "ghost" && "text-muted hover:bg-surface-2 hover:text-fg",
+        variant === "danger" && "bg-neg/10 text-neg-fg hover:bg-neg/20",
+        variant === "success" && "bg-pos/12 text-pos-fg hover:bg-pos/20",
+        className,
+      )}
+      {...rest}
+    >
+      {loading && <LoaderCircle className="size-4 animate-spin" />}
+      {children}
+    </button>
+  );
+}
 
 export function Kbd({ children }: { children: ReactNode }) {
   return <kbd className="rounded border border-border-strong bg-surface-2 px-1.5 py-px font-mono text-[10px] text-muted">{children}</kbd>;
@@ -126,16 +123,16 @@ export function Kbd({ children }: { children: ReactNode }) {
 
 // ── Form controls ─────────────────────────────────────────────────────────
 const field = "h-9 w-full rounded-lg border border-border bg-surface-2 px-3 text-sm text-fg placeholder:text-subtle focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/25 transition";
-export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(function Input({ className, ...rest }, ref) {
-  return <input ref={ref} className={cx(field, className)} {...rest} />;
-});
-export const Select = forwardRef<HTMLSelectElement, SelectHTMLAttributes<HTMLSelectElement>>(function Select({ className, children, ...rest }, ref) {
+export function Input({ className, ...rest }: ComponentProps<"input">) {
+  return <input className={cx(field, className)} {...rest} />;
+}
+export function Select({ className, children, ...rest }: ComponentProps<"select">) {
   return (
-    <select ref={ref} className={cx(field, "appearance-none bg-[length:16px] bg-[right_8px_center] bg-no-repeat pr-8", className)} style={{ backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")` }} {...rest}>
+    <select className={cx(field, "appearance-none bg-[length:16px] bg-[right_8px_center] bg-no-repeat pr-8", className)} style={{ backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")` }} {...rest}>
       {children}
     </select>
   );
-});
+}
 export function Field({ label, hint, children, className }: { label: string; hint?: ReactNode; children: ReactNode; className?: string }) {
   return (
     <label className={cx("block", className)}>

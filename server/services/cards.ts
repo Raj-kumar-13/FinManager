@@ -1,5 +1,5 @@
 import { db } from "../db.js";
-import { today } from "./ledger.js";
+import { addDays, daysBetween, onDay, today } from "./ledger.js";
 
 /**
  * Credit-card billing cycles. `statement_day` is the day a NEW cycle starts (e.g. 7 → cycles run
@@ -7,15 +7,6 @@ import { today } from "./ledger.js";
  * spending after that date belongs to the next statement. The bill for a statement is due on
  * the next `due_day` after it closes.
  */
-const pad = (n: number) => String(n).padStart(2, "0");
-const lastDay = (y: number, m: number) => new Date(Date.UTC(y, m, 0)).getUTCDate(); // m is 1-based
-function onDay(y: number, m: number, day: number) {
-  while (m < 1) (m += 12), y--;
-  while (m > 12) (m -= 12), y++;
-  return `${y}-${pad(m)}-${pad(Math.min(day, lastDay(y, m)))}`;
-}
-const addDays = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
-const daysBetween = (a: string, b: string) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);
 
 /** The day a statement closes for a card whose cycle starts on `cycleStartDay` (1 → end of the previous month). */
 export const closingDay = (cycleStartDay: number) => (cycleStartDay <= 1 ? 31 : cycleStartDay - 1);

@@ -2,6 +2,7 @@ import { db, setSetting } from "../db.js";
 import { config } from "../config.js";
 import { fxRates, localDate } from "./ledger.js";
 import { accruedOn, type Placement } from "./placements.js";
+import { MINOR, yahooChart } from "./prices.js";
 
 /**
  * Rebuilds daily snapshots (per account) and portfolio snapshots by replaying
@@ -133,17 +134,11 @@ function saveFxSeries(currency: string, series: Map<string, number>) {
     for (const [date, rate] of series) if (rate > 0) up.run(date, currency, rate);
   })();
 }
-const UA = "Mozilla/5.0 (compatible; FinManager/0.1; self-hosted)";
-const MINOR: Record<string, string> = { GBp: "GBP", GBX: "GBP", ZAc: "ZAR", ILA: "ILS" };
 
 async function dailyCloses(symbol: string, from: string): Promise<Map<string, number>> {
   const p1 = Math.floor(new Date(`${from}T00:00:00Z`).getTime() / 1000) - 7 * 86400;
   const p2 = Math.floor(Date.now() / 1000) + 86400;
-  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?period1=${p1}&period2=${p2}&interval=1d`;
-  const res = await fetch(url, { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(15_000) });
-  if (!res.ok) throw new Error(`${symbol}: HTTP ${res.status}`);
-  const json = (await res.json()) as any;
-  const r = json?.chart?.result?.[0];
+  const r = await yahooChart(symbol, `period1=${p1}&period2=${p2}&interval=1d`, 15_000);
   const ts: number[] = r?.timestamp ?? [];
   const closes: (number | null)[] = r?.indicators?.quote?.[0]?.close ?? [];
   const off: number = r?.meta?.gmtoffset ?? 0;
@@ -171,6 +166,7 @@ function align(days: string[], series: Map<string, number>, fallback: number | n
 }
 
 let rebuilding: Promise<RebuildResult> | null = null;
+let again = false; // asked for while one was running: its start / symbols / currencies may be out of date
 export interface RebuildResult {
   days: number;
   symbols: number;
@@ -178,7 +174,18 @@ export interface RebuildResult {
 }
 
 export function rebuildHistoryFromMarket(): Promise<RebuildResult> {
-  rebuilding ??= doRebuild().finally(() => (rebuilding = null));
+  if (rebuilding) {
+    again = true;
+    return rebuilding; // resolves after the extra pass
+  }
+  rebuilding = (async () => {
+    let r: RebuildResult;
+    do {
+      again = false;
+      r = await doRebuild();
+    } while (again);
+    return r;
+  })().finally(() => (rebuilding = null));
   return rebuilding;
 }
 

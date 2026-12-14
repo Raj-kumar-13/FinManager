@@ -2,10 +2,11 @@ import { Fragment, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { ArrowRight, CandlestickChart, CircleCheck, FileSpreadsheet, FileUp, History, TriangleAlert, Undo2, Wallet } from "lucide-react";
-import { api, del, type Account, type Category } from "@/lib/api";
+import { api, del, upload, type Category } from "@/lib/api";
 import type { BrokerCommitResult, BrokerPreview, BrokerRecord, BrokerRow, ImportBatch, MMCommitResult, MMMapping, MMPreview, MMRow, MMSubTarget, Overrides } from "@/lib/importTypes";
 import { useAccounts, useAction, useCategories } from "@/lib/queries";
-import { ACCOUNT_TYPE_LABEL, relTime, shortDate } from "@/lib/format";
+import { orderedCats } from "./CategoryPicker";
+import { ACCOUNT_TYPE_LABEL, accountLabel, relTime, shortDate } from "@/lib/format";
 import { Badge, Button, Card, CardHeader, Field, Input, Money, Select, cx } from "./ui";
 import { ImportReview, isIncluded, overridesFor, reviewCounts } from "./FileImportReview";
 
@@ -53,13 +54,6 @@ function DropZone({ accept, busy, title, hint, onFile, disabled }: { accept: str
   );
 }
 
-function upload<T>(path: string, file: File, fields: Record<string, string> = {}) {
-  const fd = new FormData();
-  fd.append("file", file);
-  for (const [k, v] of Object.entries(fields)) fd.append(k, v);
-  return api<T>(path, { method: "POST", body: fd });
-}
-
 function Stat({ label, value, tone }: { label: string; value: React.ReactNode; tone?: "muted" | "warn" | "pos" }) {
   return (
     <div className="rounded-xl border border-border bg-surface-2 px-3 py-2">
@@ -86,7 +80,6 @@ function Steps({ items }: { items: React.ReactNode[] }) {
 }
 
 const range = (r: { from: string; to: string } | null) => (r ? (r.from === r.to ? shortDate(r.from) : `${shortDate(r.from)} – ${shortDate(r.to)} ${r.to.slice(0, 4)}`) : "—");
-const accountLabel = (a: Account) => `${a.institution ? `${a.institution} · ` : ""}${a.name}`;
 
 // ── Money Manager ─────────────────────────────────────────────────────────
 const MM_TYPES = ["checking", "savings", "credit_card", "cash", "brokerage", "retirement", "loan", "other"];
@@ -94,12 +87,6 @@ const MM_TYPES = ["checking", "savings", "credit_card", "cash", "brokerage", "re
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 /** Same-kind categories, each parent followed by its subcategories. */
-function orderedCats(categories: Category[], kind: string) {
-  const list = categories.filter((c) => c.kind === kind);
-  const tops = list.filter((c) => c.parent_id == null || !list.some((p) => p.id === c.parent_id));
-  return tops.flatMap((t) => [{ c: t, sub: false }, ...list.filter((c) => c.parent_id === t.id).map((c) => ({ c, sub: true }))]);
-}
-
 /** Where a Money Manager subcategory goes when you haven't picked: a same-named child of the chosen parent, else any same-named category, else a new subcategory. */
 function autoSub(categories: Category[], kind: string, parent: string, name: string): string {
   const pid = Number(parent) || null;

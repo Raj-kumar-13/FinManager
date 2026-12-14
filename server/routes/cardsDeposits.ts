@@ -2,7 +2,8 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { cardSummaries } from "../services/cards.js";
 import { createPlacement, deletePlacement, listPlacements, maturePlacement, updatePlacement } from "../services/placements.js";
-import { scheduleRebuild } from "../services/history.js";
+import { historyChanged, scheduleRebuild } from "../services/history.js";
+import { db } from "../db.js";
 import { takeSnapshot } from "../services/snapshots.js";
 import { bookCpf, cpfOverview, saveCpfSettings } from "../services/cpf.js";
 import { body, idParam, zCents, zDate } from "./util.js";
@@ -38,17 +39,21 @@ cardsDeposits.post("/placements", async (c) => {
 
 cardsDeposits.put("/placements/:id", async (c) => {
   const p = await body(c, placementSchema);
-  updatePlacement(idParam(c), p);
+  const id = idParam(c);
+  const old = db.prepare("SELECT start_date FROM placements WHERE id = ?").get(id) as { start_date: string } | undefined;
+  updatePlacement(id, p);
   takeSnapshot();
-  scheduleRebuild(p.startDate);
+  historyChanged(old?.start_date, p.startDate); // from the earlier start: moving it later removes past bookings
   return c.json({ ok: true });
 });
 
 cardsDeposits.post("/placements/:id/mature", async (c) => {
   const o = await body(c, z.object({ date: zDate.optional(), amount: zCents.positive().optional() }));
-  maturePlacement(idParam(c), o);
+  const id = idParam(c);
+  const p = db.prepare("SELECT maturity_date FROM placements WHERE id = ?").get(id) as { maturity_date: string } | undefined;
+  maturePlacement(id, o);
   takeSnapshot();
-  if (o.date) scheduleRebuild(o.date);
+  historyChanged(o.date, p?.maturity_date); // an overdue maturity is booked on its (past) maturity date
   return c.json({ ok: true });
 });
 

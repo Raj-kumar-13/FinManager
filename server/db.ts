@@ -233,6 +233,9 @@ db.exec(`CREATE TABLE IF NOT EXISTS fx_history (
   rate REAL NOT NULL,
   PRIMARY KEY (currency, date)
 )`);
+// 1 = the amount was edited by hand in the review card (in the account's currency, so not converted again).
+if (!(db.prepare("SELECT 1 FROM pragma_table_info('inbox_items') WHERE name = 'amount_edited'").get()))
+  db.exec("ALTER TABLE inbox_items ADD COLUMN amount_edited INTEGER NOT NULL DEFAULT 0");
 
 // ── Settings helpers ──────────────────────────────────────────────────────
 export function getSetting<T>(key: string, fallback: T): T {

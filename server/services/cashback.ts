@@ -2,7 +2,7 @@ import { z } from "zod";
 import { db } from "../db.js";
 import { HttpError } from "./inbox.js";
 import { cashbackCategoryIds, closingDay, statementDate } from "./cards.js";
-import { today } from "./ledger.js";
+import { addDays, daysBetween, lastDay, MONTH_ABBR, pad2, shortDay, today } from "./ledger.js";
 
 /**
  * Credit-card cashback tracking. Each card can carry a rules document (accounts.rewards, JSON):
@@ -58,17 +58,11 @@ export const rewardRulesSchema = z.object({
 });
 export type RewardRules = z.infer<typeof rewardRulesSchema>;
 
-const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const pad = (n: number) => String(n).padStart(2, "0");
-const addDays = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
-const daysBetween = (a: string, b: string) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);
-const lastDay = (y: number, m: number) => new Date(Date.UTC(y, m, 0)).getUTCDate();
 const monthStart = (y: number, m: number) => {
   while (m < 1) (m += 12), y--;
   while (m > 12) (m -= 12), y++;
-  return { y, m, from: `${y}-${pad(m)}-01`, to: `${y}-${pad(m)}-${pad(lastDay(y, m))}` };
+  return { y, m, from: `${y}-${pad2(m)}-01`, to: `${y}-${pad2(m)}-${pad2(lastDay(y, m))}` };
 };
-const shortD = (d: string) => `${Number(d.slice(8))} ${MON[Number(d.slice(5, 7)) - 1]}`;
 
 export interface Period {
   key: string;
@@ -87,14 +81,14 @@ export function periodFor(kind: RewardRules["period"], statementDay: number | nu
     const openEnd = last === ref ? ref : statementDate(statementDay, addDays(last, 40));
     const end = statementDate(statementDay, openEnd, back);
     const start = addDays(statementDate(statementDay, openEnd, back + 1), 1);
-    return { key: `cycle:${end}`, label: `${shortD(start)} → ${shortD(end)}`, from: start, to: end };
+    return { key: `cycle:${end}`, label: `${shortDay(start)} → ${shortDay(end)}`, from: start, to: end };
   }
   if (kind === "quarter") {
     const off = (((quarterStartMonth - 1) % 3) + 3) % 3; // 0 = calendar quarters
     const q0 = Math.floor((m - 1 - off) / 3) * 3 + 1 + off - back * 3;
     const a = monthStart(y, q0);
     const b = monthStart(y, q0 + 2);
-    const span = `${MON[a.m - 1]}–${MON[b.m - 1]}`;
+    const span = `${MONTH_ABBR[a.m - 1]}–${MONTH_ABBR[b.m - 1]}`;
     if (off === 0) {
       const q = Math.floor((a.m - 1) / 3) + 1;
       return { key: `quarter:${a.y}-Q${q}`, label: `Q${q} ${a.y} · ${span}`, from: a.from, to: b.to };
@@ -102,7 +96,7 @@ export function periodFor(kind: RewardRules["period"], statementDay: number | nu
     return { key: `quarter:${a.from.slice(0, 7)}`, label: `${span} ${b.y}`, from: a.from, to: b.to };
   }
   const a = monthStart(y, m - back);
-  return { key: `month:${a.from.slice(0, 7)}`, label: `${MON[a.m - 1]} ${a.y}`, from: a.from, to: a.to };
+  return { key: `month:${a.from.slice(0, 7)}`, label: `${MONTH_ABBR[a.m - 1]} ${a.y}`, from: a.from, to: a.to };
 }
 
 /** Calendar months overlapping a period (tiers are checked month by month). */
@@ -112,7 +106,7 @@ function monthsOf(p: Period) {
   for (;;) {
     const s = monthStart(y, m);
     if (s.from > p.to) break;
-    out.push({ label: MON[s.m - 1], from: s.from < p.from ? p.from : s.from, to: s.to > p.to ? p.to : s.to });
+    out.push({ label: MONTH_ABBR[s.m - 1], from: s.from < p.from ? p.from : s.from, to: s.to > p.to ? p.to : s.to });
     m++;
   }
   return out;

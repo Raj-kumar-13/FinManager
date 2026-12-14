@@ -3,13 +3,11 @@ import { Landmark, MoreHorizontal, Pencil, Plus, Trash2, Undo2 } from "lucide-re
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import { del, post, put, type Placement, type PlacementKind } from "@/lib/api";
 import { useAccounts, useAction, usePlacements } from "@/lib/queries";
-import { localToday, money, parseMoneyInput, pct, shortDate } from "@/lib/format";
+import { addDays, localToday, money, parseMoneyInput, pct, shortDate } from "@/lib/format";
 import { Badge, Button, Card, CardHeader, EmptyState, Field, Input, Modal, Money, Segmented, Select, Skeleton, cx } from "./ui";
 
 const KIND: Record<PlacementKind, string> = { tbill: "T-bill", fd: "Fixed deposit", ssb: "SSB", bond: "Bond", other: "Other" };
-const dayMs = 86_400_000;
-const daysBetween = (a: string, b: string) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / dayMs);
-const addDays = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * dayMs).toISOString().slice(0, 10);
+const daysBetween = (a: string, b: string) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);
 const addMonths = (d: string, n: number) => {
   const [y, m, day] = d.split("-").map(Number);
   const last = new Date(Date.UTC(y, m - 1 + n + 1, 0)).getUTCDate();

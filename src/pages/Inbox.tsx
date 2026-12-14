@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { CircleCheck, FileUp, FlaskConical, Mail, Pencil, Plus, RefreshCw, Trash2, Webhook } from "lucide-react";
-import { api, del, patch, post, type ParseResult, type Rule } from "@/lib/api";
+import { del, patch, post, upload, type ParseResult, type Rule } from "@/lib/api";
 import { useAccounts, useAction, useInbox, useMeta, useRules } from "@/lib/queries";
 import { relTime, shortDate } from "@/lib/format";
 import { Badge, Button, Card, CardHeader, Chip, EmptyState, Field, Input, Kbd, Modal, Money, Segmented, Select, Skeleton, cx } from "@/components/ui";
@@ -166,6 +167,7 @@ function ImportPanel() {
 }
 
 function BankImport() {
+  const qc = useQueryClient();
   const accounts = useAccounts().data ?? [];
   const meta = useMeta().data;
   const [accountId, setAccountId] = useState<number | "">("");
@@ -176,7 +178,7 @@ function BankImport() {
   const input = useRef<HTMLInputElement>(null);
   const [, setParams] = useSearchParams();
 
-  const upload = async (file: File) => {
+  const importFile = async (file: File) => {
     const kind = /\.pdf$/i.test(file.name) ? "pdf" : /\.(csv|txt)$/i.test(file.name) ? "csv" : null;
     if (!kind) return toast.error("Use a .csv or .pdf file");
     setBusy(true);
@@ -193,12 +195,9 @@ function BankImport() {
       }
       if (!accountId) return toast.error("Choose which account this statement is for first");
       if (kind === "pdf" && !meta?.ai.enabled) return toast.error("This PDF layout isn't built in, and reading other PDFs needs the local AI (Ollama). Export a CSV from your bank instead.");
-      const fd = new FormData();
-      fd.append("file", file);
-      fd.append("accountId", String(accountId));
-      const r = await api<{ staged: number; duplicates: number; skipped: number }>(`/import/${kind}`, { method: "POST", body: fd });
+      const r = await upload<{ staged: number; duplicates: number; skipped: number }>(`/import/${kind}`, file, { accountId: String(accountId) });
       setResult({ ...r, file: file.name });
-      window.dispatchEvent(new Event("fm:refresh"));
+      qc.invalidateQueries();
     } catch (e) {
       toast.error((e as Error).message);
     } finally {
@@ -233,7 +232,7 @@ function BankImport() {
             e.preventDefault();
             setDrag(false);
             const f = e.dataTransfer.files[0];
-            if (f) upload(f);
+            if (f) importFile(f);
           }}
           onClick={() => input.current?.click()}
           role="button"
@@ -250,7 +249,7 @@ function BankImport() {
             <div className="text-sm font-medium">{busy ? "Reading statement…" : "Drag & drop, or click to choose"}</div>
             <div className="mt-1 text-xs text-subtle">UOB card / account PDF · CSV (any bank) · other PDFs {meta?.ai.enabled ? "via local AI" : "need Ollama"} · max 15 MB</div>
           </div>
-          <input ref={input} type="file" accept=".csv,.txt,.pdf" hidden onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])} />
+          <input ref={input} type="file" accept=".csv,.txt,.pdf" hidden onChange={(e) => e.target.files?.[0] && importFile(e.target.files[0])} />
         </div>
         {result && (
           <div className="mt-4 flex flex-wrap items-center gap-3 rounded-xl border border-pos/30 bg-pos/10 px-4 py-3 text-sm animate-fade-up">

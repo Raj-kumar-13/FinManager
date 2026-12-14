@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { db } from "../../db.js";
 import { config } from "../../config.js";
 import { HttpError } from "../inbox.js";
-import { fxRates, learnMerchant } from "../ledger.js";
+import { convert, fxHistory, learnMerchant } from "../ledger.js";
 import { scheduleRebuild } from "../history.js";
 import { takeSnapshot } from "../snapshots.js";
 import {
@@ -359,8 +359,8 @@ export function commitMoneyManager(rows: Table, filename: string, mapping: MMMap
   }
   if (missing.size) throw new HttpError(400, `Choose a FinManager account for: ${[...missing].slice(0, 5).join(", ")}`);
 
-  const fx = fxRates();
-  const convert = (cents: number, from: string, to: string) => (from === to ? cents : Math.round((cents * (fx[from] ?? 1)) / (fx[to] ?? 1)));
+  const fxOn = fxHistory();
+  const conv = (cents: number, from: string, to: string, date: string) => convert(cents, from, to, date, fxOn); // at the row's day
 
   const result = {
     batchId: "",
@@ -474,13 +474,13 @@ export function commitMoneyManager(rows: Table, filename: string, mapping: MMMap
       if (o && (merchant !== def.merchant || text !== def.note)) result.edited++;
       if (r.kind === "transfer") {
         const tid = crypto.randomUUID();
-        if (from) ins.run(r.date, from.id, -convert(r.amount, r.currency, from.currency), null, merchant, text, "transfer", tid, batch, r.extId);
+        if (from) ins.run(r.date, from.id, -conv(r.amount, r.currency, from.currency, r.date), null, merchant, text, "transfer", tid, batch, r.extId);
         if (to) {
-          const recv = r.toAmount != null && r.toCurrency ? convert(r.toAmount, r.toCurrency, to.currency) : convert(r.amount, r.currency, to.currency);
+          const recv = r.toAmount != null && r.toCurrency ? conv(r.toAmount, r.toCurrency, to.currency, r.date) : conv(r.amount, r.currency, to.currency, r.date);
           ins.run(r.date, to.id, recv, null, merchant, text, "transfer", tid, batch, r.extId);
         }
       } else {
-        const cents = convert(r.amount, r.currency, from!.currency) * r.sign;
+        const cents = conv(r.amount, r.currency, from!.currency, r.date) * r.sign;
         const cat = r.kind === "adjustment" ? { id: null, inNote: false } : resolve(r.kind, r.category, r.subcategory);
         const note = [cat.inNote ? r.subcategory : "", text].filter(Boolean).join(" · ").slice(0, 500);
         ins.run(r.date, from!.id, cents, cat.id, merchant, note, r.kind, null, batch, r.extId);

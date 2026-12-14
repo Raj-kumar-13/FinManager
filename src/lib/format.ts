@@ -75,6 +75,7 @@ export function relTime(iso: string | null | undefined) {
   return `${Math.floor(s / 86400)}d ago`;
 }
 
+export const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const d = (s: string) => new Date(`${s}T00:00:00`);
 export function dateLabel(s: string, today = localToday()) {
   if (s === today) return "Today";
@@ -114,4 +115,6 @@ export const ACCOUNT_TYPE_LABEL: Record<string, string> = {
 };
 
 /** 1 → "1st", 22 → "22nd", 13 → "13th". */
+/** "UOB · One Account", or just the name when there is no institution. */
+export const accountLabel = (a: { institution: string | null; name: string }) => (a.institution?.trim() ? `${a.institution.trim()} · ${a.name}` : a.name);
 export const ordinal = (n: number) => `${n}${n % 10 === 1 && n % 100 !== 11 ? "st" : n % 10 === 2 && n % 100 !== 12 ? "nd" : n % 10 === 3 && n % 100 !== 13 ? "rd" : "th"}`;

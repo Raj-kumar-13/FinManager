@@ -1,4 +1,5 @@
-import { hashKey, occurrenceKeys } from "./common.js";
+import { occurrenceKeys } from "./common.js";
+import { addDays, MONTH_NUM, pad2, shortDay } from "../ledger.js";
 import { lineText, type PdfLine } from "./pdf.js";
 import type { BrokerRec, CashRec, DividendRec, ParsedBroker, StatementCheck, StatementPosition } from "./broker.js";
 
@@ -43,10 +44,8 @@ export interface Statement {
 }
 
 // ── Shared helpers ────────────────────────────────────────────────────────
-const MONTHS: Record<string, number> = { JAN: 1, FEB: 2, MAR: 3, APR: 4, MAY: 5, JUN: 6, JUL: 7, AUG: 8, SEP: 9, OCT: 10, NOV: 11, DEC: 12 };
 const MONEY = /^[+-]?[\d,]+\.\d{2}(\s*(CR|DR))?$/i;
 const isMoney = (s: string) => MONEY.test(s.trim());
-const pad = (n: number) => String(n).padStart(2, "0");
 
 /** "1,234.56" / "+500.00" / "12.00 CR" → signed cents (CR positive, DR negative, otherwise the sign shown). */
 function moneyCents(s: string) {
@@ -60,27 +59,21 @@ function moneyCents(s: string) {
 /** "16 SEP" / "01 Sep" → day + month. */
 function dayMonth(s: string) {
   const m = /^(\d{1,2}) ([A-Za-z]{3})$/.exec(s.trim());
-  const month = m && MONTHS[m[2].toUpperCase()];
+  const month = m && MONTH_NUM[m[2].toLowerCase()];
   return m && month ? { d: Number(m[1]), m: month } : null;
 }
 
 /** "06 OCT 2026" / "30 Sep 2026" → ISO date. */
 function fullDate(s: string) {
   const m = /(\d{1,2}) ([A-Za-z]{3})[a-z]* (\d{4})/.exec(s);
-  const month = m && MONTHS[m[2].toUpperCase()];
-  return m && month ? `${m[3]}-${pad(month)}-${pad(Number(m[1]))}` : null;
+  const month = m && MONTH_NUM[m[2].toLowerCase()];
+  return m && month ? `${m[3]}-${pad2(month)}-${pad2(Number(m[1]))}` : null;
 }
 
 /** Day + month without a year, placed at or before `ref` (statements never list future-dated rows). */
 function withYear(dm: { d: number; m: number }, ref: string) {
   const y = Number(ref.slice(0, 4)) - (dm.m > Number(ref.slice(5, 7)) ? 1 : 0);
-  return `${y}-${pad(dm.m)}-${pad(dm.d)}`;
-}
-
-function addDays(iso: string, n: number) {
-  const d = new Date(`${iso}T12:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + n);
-  return d.toISOString().slice(0, 10);
+  return `${y}-${pad2(dm.m)}-${pad2(dm.d)}`;
 }
 
 const fmt = (cents: number) => (cents / 100).toLocaleString("en-SG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -188,7 +181,6 @@ export const TRANSIT_MERCHANT = "Bus/MRT";
  * Daily bus / MRT fares are one transaction per statement: dated on the last trip day, for the total
  * (refunds / CR lines included). The statement date in the key keeps it stable across re-imports.
  */
-const dm = (d: string) => `${Number(d.slice(8))} ${Object.keys(MONTHS)[Number(d.slice(5, 7)) - 1][0]}${Object.keys(MONTHS)[Number(d.slice(5, 7)) - 1].slice(1).toLowerCase()}`;
 
 function groupTransit(rows: Omit<StatementRow, "id">[], stmtDate: string): Omit<StatementRow, "id">[] {
   const fares = rows.filter((r) => TRANSIT.test(r.description));
@@ -199,7 +191,7 @@ function groupTransit(rows: Omit<StatementRow, "id">[], stmtDate: string): Omit<
   const merged: Omit<StatementRow, "id"> = {
     date: lastFare.date,
     postDate: fares.map((r) => r.postDate ?? r.date).sort().at(-1) ?? null,
-    description: `BUS/MRT · ${fares.length} charges on ${days} day${days === 1 ? "" : "s"}, ${dm(dates[0])} – ${dm(dates.at(-1)!)}`,
+    description: `BUS/MRT · ${fares.length} charges on ${days} day${days === 1 ? "" : "s"}, ${shortDay(dates[0])} – ${shortDay(dates.at(-1)!)}`,
     detail: [],
     ref: `transit:${stmtDate}`,
     amount: fares.reduce((a, r) => a + r.amount, 0),
@@ -374,8 +366,8 @@ export function parseMoomooStatement(lines: PdfLine[]): ParsedBroker | null {
   const texts = lines.map(lineText);
   if (!texts.some((t) => /Monthly Statement of .*Account/i.test(t)) || !texts.some((t) => /moomoo/i.test(t))) return null;
   const monthLine = texts.map((t) => /^([A-Z][a-z]{2}) (\d{4})$/.exec(t)).find(Boolean);
-  const mm = monthLine && MONTHS[monthLine[1].toUpperCase()];
-  const period = mm ? { from: `${monthLine![2]}-${pad(mm)}-01`, to: addDays(new Date(Date.UTC(Number(monthLine![2]), mm, 1)).toISOString().slice(0, 10), -1) } : null;
+  const mm = monthLine && MONTH_NUM[monthLine[1].toLowerCase()];
+  const period = mm ? { from: `${monthLine![2]}-${pad2(mm)}-01`, to: addDays(new Date(Date.UTC(Number(monthLine![2]), mm, 1)).toISOString().slice(0, 10), -1) } : null;
 
   // Ending positions first: names for dividend rows and the holdings check.
   const positions: StatementPosition[] = [];
@@ -505,6 +497,3 @@ export function parseMoomooStatement(lines: PdfLine[]): ParsedBroker | null {
     period,
   };
 }
-
-/** Fingerprint of a statement's identity, so the batch list can show the same file twice as such. */
-export const statementKey = (s: Statement, section: string) => hashKey(s.format, section, s.period.from, s.period.to);

@@ -1,7 +1,8 @@
 import { db } from "../db.js";
 import { config } from "../config.js";
 import { ollamaEnabled, ollamaJSON } from "./ollama.js";
-import { localDate } from "./ledger.js";
+import { localDate, MONTH_NUM } from "./ledger.js";
+import { num } from "./fileImports/common.js";
 
 export interface EmailInput {
   messageId?: string;
@@ -35,23 +36,14 @@ interface RuleRow {
 }
 
 // ── Small parsing helpers ─────────────────────────────────────────────────
+/** Unsigned cents from an amount as printed ("1,234.56", "1.234,56", "SGD18.50"); the sign is the caller's (see `num`). */
 export function parseAmountToCents(raw: string | undefined | null): number | null {
   if (!raw) return null;
-  const cleaned = raw.replace(/[^\d.,-]/g, "");
-  if (!/\d/.test(cleaned)) return null;
-  // "1.234,56" (EU) vs "1,234.56" (US/SG): treat the last separator as decimal if followed by exactly 2 digits.
-  const m = cleaned.match(/^-?[\d.,]*?([.,])(\d{1,2})$/);
-  let normalized: string;
-  if (m) {
-    const dec = m[1];
-    const thou = dec === "." ? "," : ".";
-    normalized = cleaned.split(thou).join("").replace(dec, ".");
-  } else normalized = cleaned.replace(/[.,]/g, "");
-  const n = Number(normalized);
-  return Number.isFinite(n) ? Math.round(Math.abs(n) * 100) : null;
+  // Money has at most 2 decimals, so a lone "1.234" is an EU thousands separator (unlike share quantities in `num`).
+  const n = num(/^\D*\d{1,3}\.\d{3}\D*$/.test(raw.trim()) ? raw.replace(".", "") : raw);
+  return n == null ? null : Math.round(Math.abs(n) * 100);
 }
 
-const MONTHS: Record<string, number> = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
 
 /** Parses the date formats banks actually use. Day-first for numeric dates (SG/UK/AU convention). */
 export function parseLooseDate(raw: string | undefined | null, fallback?: string): string | null {
@@ -74,10 +66,10 @@ export function parseLooseDate(raw: string | undefined | null, fallback?: string
     const [a, b] = [+m[1], +m[2]];
     return ymd(year(m[3]), b, a) ?? (b > 12 ? ymd(year(m[3]), a, b) : null) ?? fb;
   }
-  if ((m = s.match(/(\d{1,2})\s*([A-Za-z]{3})[a-z]*\.?,?\s*(\d{4}|\d{2})?/)) && MONTHS[m[2].toLowerCase()])
-    return ymd(year(m[3]), MONTHS[m[2].toLowerCase()], +m[1]) ?? fb;
-  if ((m = s.match(/([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s*(\d{4})?/)) && MONTHS[m[1].toLowerCase()])
-    return ymd(year(m[3]), MONTHS[m[1].toLowerCase()], +m[2]) ?? fb;
+  if ((m = s.match(/(\d{1,2})\s*([A-Za-z]{3})[a-z]*\.?,?\s*(\d{4}|\d{2})?/)) && MONTH_NUM[m[2].toLowerCase()])
+    return ymd(year(m[3]), MONTH_NUM[m[2].toLowerCase()], +m[1]) ?? fb;
+  if ((m = s.match(/([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s*(\d{4})?/)) && MONTH_NUM[m[1].toLowerCase()])
+    return ymd(year(m[3]), MONTH_NUM[m[1].toLowerCase()], +m[2]) ?? fb;
   return fb;
 }
 

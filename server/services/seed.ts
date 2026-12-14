@@ -1,4 +1,4 @@
-import { db, setSetting } from "../db.js";
+import { db } from "../db.js";
 import { dueDateFor, closingDay, statementDate } from "./cards.js";
 import { createPlacement } from "./placements.js";
 import { bookCpf, saveCpfSettings } from "./cpf.js";
@@ -251,7 +251,6 @@ export function seedDemo() {
 
     // Back-fill daily snapshots so the trajectory charts have history.
     backfillSnapshots(start, rand);
-    setSetting("demo", true);
 
     // A few unreviewed bank alerts for the Action Inbox.
     const rules = db.prepare("SELECT id FROM parse_rules WHERE name LIKE 'DBS%'").get() as { id: number } | undefined;

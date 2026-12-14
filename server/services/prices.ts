@@ -3,6 +3,16 @@ import { config } from "../config.js";
 import { recordFx } from "./ledger.js";
 
 const UA = "Mozilla/5.0 (compatible; FinManager/0.1; self-hosted)";
+/** LSE/JSE/TASE quote in minor units (GBp, ZAc, ILA); maps them to the major currency. */
+export const MINOR: Record<string, string> = { GBp: "GBP", GBX: "GBP", ZAc: "ZAR", ILA: "ILS" };
+
+/** Yahoo Finance chart endpoint — free, no key, supports equities, ETFs, SGX (*.SI), crypto (BTC-USD) and FX (USDSGD=X). */
+export async function yahooChart(symbol: string, query: string, timeoutMs = 10_000): Promise<any> {
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?${query}`;
+  const res = await fetch(url, { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(timeoutMs) });
+  if (!res.ok) throw new Error(`${symbol}: HTTP ${res.status}`);
+  return ((await res.json()) as any)?.chart?.result?.[0];
+}
 
 interface Quote {
   price: number;
@@ -11,26 +21,20 @@ interface Quote {
   name: string | null;
 }
 
-/** Yahoo Finance chart endpoint — free, no key, supports equities, ETFs, SGX (*.SI), crypto (BTC-USD) and FX (USDSGD=X). */
-async function yahooQuote(symbol: string): Promise<Quote> {
-  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=5d&interval=1d`;
-  const res = await fetch(url, { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(10_000) });
-  if (!res.ok) throw new Error(`${symbol}: HTTP ${res.status}`);
-  const json = (await res.json()) as any;
-  const meta = json?.chart?.result?.[0]?.meta;
+export async function lookupSecurity(symbol: string): Promise<Quote> {
+  const r = await yahooChart(symbol, "range=5d&interval=1d");
+  const meta = r?.meta;
   if (!meta || typeof meta.regularMarketPrice !== "number") throw new Error(`${symbol}: no price in response`);
   // chartPreviousClose is the close *before the window*; use yesterday's close from the series.
-  const closes: (number | null)[] = json?.chart?.result?.[0]?.indicators?.quote?.[0]?.close ?? [];
+  const closes: (number | null)[] = r?.indicators?.quote?.[0]?.close ?? [];
   const valid = closes.filter((x): x is number => typeof x === "number");
   let prevClose: number | null = valid.length >= 2 ? valid[valid.length - 2] : (meta.previousClose ?? null);
   let price: number = meta.regularMarketPrice;
   let currency: string | null = meta.currency ?? null;
-  // LSE/JSE/TASE quote in minor units (GBp, ZAc, ILA) — normalise to major units.
-  const minor: Record<string, string> = { GBp: "GBP", GBX: "GBP", ZAc: "ZAR", ILA: "ILS" };
-  if (currency && minor[currency]) {
+  if (currency && MINOR[currency]) {
     price /= 100;
     if (prevClose != null) prevClose /= 100;
-    currency = minor[currency];
+    currency = MINOR[currency];
   }
   return {
     price,
@@ -38,10 +42,6 @@ async function yahooQuote(symbol: string): Promise<Quote> {
     currency,
     name: meta.longName ?? meta.shortName ?? null,
   };
-}
-
-export async function lookupSecurity(symbol: string) {
-  return yahooQuote(symbol);
 }
 
 let running: Promise<RefreshResult> | null = null;
@@ -72,7 +72,7 @@ async function doRefresh(): Promise<RefreshResult> {
   for (const { currency } of currencies) {
     const pair = `${currency}${config.baseCurrency}=X`;
     try {
-      const q = await yahooQuote(pair);
+      const q = await lookupSecurity(pair);
       db.prepare(
         "INSERT INTO fx_rates(currency, rate, updated_at) VALUES (?, ?, ?) ON CONFLICT(currency) DO UPDATE SET rate = excluded.rate, updated_at = excluded.updated_at",
       ).run(currency, q.price, now);
@@ -90,7 +90,7 @@ async function doRefresh(): Promise<RefreshResult> {
     .all() as { symbol: string }[];
   for (const { symbol } of symbols) {
     try {
-      const q = await yahooQuote(symbol);
+      const q = await lookupSecurity(symbol);
       db.prepare("UPDATE securities SET price = ?, prev_close = ?, price_at = ?, name = CASE WHEN name = '' THEN ? ELSE name END WHERE symbol = ?").run(
         q.price,
         q.prevClose,

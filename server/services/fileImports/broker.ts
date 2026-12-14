@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { db } from "../../db.js";
 import { HttpError } from "../inbox.js";
-import { fxRates } from "../ledger.js";
+import { convert, fxHistory } from "../ledger.js";
 import { lookupSecurity } from "../prices.js";
 import { scheduleRebuild } from "../history.js";
 import { takeSnapshot } from "../snapshots.js";
@@ -404,7 +404,7 @@ export function previewBroker(input: Table | ParsedBroker, filename: string, acc
   const parsed = asParsed(input);
   const acct = accountId ?? suggestAccount(parsed.format);
   const acctCurrency = acct ? ((db.prepare("SELECT currency FROM accounts WHERE id = ?").get(acct) as { currency: string } | undefined)?.currency ?? null) : null;
-  const fx = fxRates();
+  const fxOn = fxHistory();
   const usedCash = new Set<number>();
   const known = new Set((db.prepare("SELECT symbol FROM securities").all() as { symbol: string }[]).map((s) => s.symbol));
   const removed = skippedIds();
@@ -429,7 +429,7 @@ export function previewBroker(input: Table | ParsedBroker, filename: string, acc
         if (m) status = rec.kind === "trade" && !m.fees && rec.fees > 0 ? "fees" : "duplicate";
       }
     } else if (txExists(extId)) status = "duplicate";
-    else if (acct && acctCurrency && cashManualMatch(acct, Math.round((rec.amount * 100 * (fx[rec.currency || acctCurrency] ?? 1)) / (fx[acctCurrency] ?? 1)), rec.date, usedCash)) status = "duplicate";
+    else if (acct && acctCurrency && cashManualMatch(acct, convert(Math.round(rec.amount * 100), rec.currency || acctCurrency, acctCurrency, rec.date, fxOn), rec.date, usedCash)) status = "duplicate";
     if (status !== "duplicate" && removed.has(extId)) status = "skipped";
     list.push({ ...rec, id: extId, status, merchant: rec.kind === "cash" ? cashLabel(rec) : "", note: "" });
     if (status === "duplicate") duplicates++;
@@ -519,8 +519,9 @@ export async function commitBroker(input: Table | ParsedBroker, filename: string
   for (const { rec } of items) if (rec.kind !== "cash") needed.set(sym(rec), { name: rec.name, currency: rec.currency, price: rec.kind === "trade" ? rec.price : 0 });
   await ensureSecurities(needed, acct.currency);
 
-  const fx = fxRates();
-  const convert = (major: number, from: string, to: string) => Math.round((major * 100 * (fx[from] ?? 1)) / (fx[to] ?? 1));
+  const fxOn = fxHistory();
+  // At the rate of the row's day, as trades are (ledger.replayTrades), so cash doesn't drift with FX.
+  const toCents = (major: number, from: string, to: string, date: string) => convert(Math.round(major * 100), from, to, date, fxOn);
   const result = { batchId: "", trades: 0, dividends: 0, cash: 0, duplicates: 0, feesUpdated: 0, removed: all.length - items.length };
   const feeUpdates: { id: number; prevFees: number }[] = [];
   const relinked: Relinked[] = [];
@@ -548,7 +549,7 @@ export async function commitBroker(input: Table | ParsedBroker, filename: string
           result.duplicates++;
           continue;
         }
-        const cents = convert(rec.amount, rec.currency || acct.currency, acct.currency);
+        const cents = toCents(rec.amount, rec.currency || acct.currency, acct.currency, rec.date);
         if (cashManualMatch(acct.id, cents, rec.date, usedCash)) {
           result.duplicates++;
           continue;
@@ -557,7 +558,7 @@ export async function commitBroker(input: Table | ParsedBroker, filename: string
         const note = edited(overrides[extId]?.note, "", 500);
         if (rec.cashKind === "deposit") {
           // The bank side may already be in the ledger (alert, statement import) — pair with it instead of adding a second one.
-          const bankCents = bank ? -convert(rec.amount, rec.currency || acct.currency, bank.currency) : 0;
+          const bankCents = bank ? -toCents(rec.amount, rec.currency || acct.currency, bank.currency, rec.date) : 0;
           const existing = bank ? transferCandidates({ notAccount: acct.id, accountId: bank.id, currency: bank.currency, amount: -bankCents, date: rec.date }).find((c) => !usedCash.has(c.id)) : undefined;
           if (existing) usedCash.add(existing.id);
           const tid = existing ? joinTransfer(existing.id, relinked) : crypto.randomUUID();

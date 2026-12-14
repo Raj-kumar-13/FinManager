@@ -23,6 +23,33 @@ export function shiftMonth(month: string, delta: number) {
   const d = new Date(Date.UTC(y, m - 1 + delta, 1));
   return d.toISOString().slice(0, 7);
 }
+/** Plain calendar-date helpers (ISO "YYYY-MM-DD" strings, UTC maths). Function declarations: safe across import cycles. */
+export function pad2(n: number) {
+  return String(n).padStart(2, "0");
+}
+/** Days in month `m` (1-based). */
+export function lastDay(y: number, m: number) {
+  return new Date(Date.UTC(y, m, 0)).getUTCDate();
+}
+/** The date for `day` of month `m` (may over/underflow the year), clamped to the month's length. */
+export function onDay(y: number, m: number, day: number) {
+  while (m < 1) (m += 12), y--;
+  while (m > 12) (m -= 12), y++;
+  return `${y}-${pad2(m)}-${pad2(Math.min(day, lastDay(y, m)))}`;
+}
+export function addDays(d: string, n: number) {
+  return new Date(Date.parse(`${d}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+}
+export function daysBetween(a: string, b: string) {
+  return Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);
+}
+export const MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** "jan" → 1 … "dec" → 12 (lower-case keys). */
+export const MONTH_NUM: Record<string, number> = Object.fromEntries(MONTH_ABBR.map((m, i) => [m.toLowerCase(), i + 1]));
+/** "2026-12-03" → "3 Dec". */
+export function shortDay(d: string) {
+  return `${Number(d.slice(8))} ${MONTH_ABBR[Number(d.slice(5, 7)) - 1]}`;
+}
 export const isMonth = (s: unknown): s is string => typeof s === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(s);
 
 // ── FX ────────────────────────────────────────────────────────────────────
@@ -69,6 +96,11 @@ export function fxHistory(current = fxRates()) {
   };
 }
 export type FxOn = ReturnType<typeof fxHistory>;
+
+/** Cents in `from` → cents in `to`, at the rates of `date`. Pass `fxOn` when converting many rows. */
+export function convert(cents: number, from: string, to: string, date: string, fxOn: FxOn = fxHistory()) {
+  return from === to ? cents : Math.round((cents * fxOn(from, date)) / fxOn(to, date));
+}
 
 /** Record today's rates in the FX history (called after each refresh). */
 export function recordFx(date = today()) {
@@ -229,7 +261,7 @@ export function accountValues(opts: { includeArchived?: boolean } = {}) {
       holdingsCost: hv.cost, // base cents
       valueBase, // base cents (negative for liabilities)
       netDeposits,
-      isInvestment: INVESTMENT_TYPES.has(a.type) || tradeCash.has(a.id),
+      isInvestment: a.type === "brokerage" || tradeCash.has(a.id),
       lastActivity: s?.last ?? null,
     };
   });
@@ -242,7 +274,6 @@ export function transferTotals() {
 }
 
 export const LIQUID_TYPES = new Set(["checking", "savings", "cash"]);
-export const INVESTMENT_TYPES = new Set(["brokerage"]);
 
 export function balanceSheet() {
   const accts = accountValues();

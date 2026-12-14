@@ -5,6 +5,7 @@ vi.mock("./services/history.js", async (orig) => ({ ...(await orig<typeof import
 
 const { db } = await import("./db.js");
 const { core } = await import("./routes/core.js");
+const { cardsDeposits } = await import("./routes/cardsDeposits.js");
 const history = await import("./services/history.js");
 const { replayHistory, dateRange } = history;
 const changed = vi.mocked(history.historyChanged);
@@ -38,6 +39,27 @@ describe("backdated ledger changes rebuild history", () => {
     changed.mockClear();
     await send("/transactions/restore", { rows: del.deleted });
     expect(earliest()).toBe("2031-07-01");
+  });
+
+  it("moving a placement's start later rebuilds from the old start", async () => {
+    const fi = Number(db.prepare("INSERT INTO accounts(name, type, currency) VALUES ('ht-placement', 'fixed_income', 'SGD')").run().lastInsertRowid);
+    const body = { accountId: fi, kind: "tbill", startDate: "2031-01-05", maturityDate: "2031-07-05", principal: 1000_00, maturityValue: 1020_00, trackingOnly: true };
+    const { id } = (await (await cardsDeposits.request("/placements", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).json()) as { id: number };
+    changed.mockClear();
+    await cardsDeposits.request(`/placements/${id}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...body, startDate: "2031-03-05" }) });
+    expect(earliest()).toBe("2031-01-05");
+  });
+
+  it("maturing an overdue placement rebuilds from its maturity date", async () => {
+    const fi = Number(db.prepare("INSERT INTO accounts(name, type, currency) VALUES ('ht-mature', 'fixed_income', 'SGD')").run().lastInsertRowid);
+    // Created with a future maturity (a past one matures straight away), then left overdue.
+    const body = { accountId: fi, kind: "tbill", startDate: "2025-01-05", maturityDate: "2099-07-05", principal: 1000_00, maturityValue: 1020_00, trackingOnly: true };
+    const { id } = (await (await cardsDeposits.request("/placements", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).json()) as { id: number };
+    db.prepare("UPDATE placements SET maturity_date = '2025-07-05' WHERE id = ?").run(id);
+    changed.mockClear();
+    const r = await cardsDeposits.request(`/placements/${id}/mature`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    expect(r.status).toBe(200);
+    expect(earliest()).toBe("2025-07-05");
   });
 
   it("only date / amount / account edits rebuild (renaming doesn't)", async () => {

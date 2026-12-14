@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { db } from "../db.js";
 import { HttpError } from "./inbox.js";
-import { today } from "./ledger.js";
+import { daysBetween, today } from "./ledger.js";
 
 /**
  * T-bills, fixed deposits, SSBs… each is a "placement" inside a `fixed_income` account.
@@ -33,14 +33,13 @@ export interface Placement {
 
 const KIND_LABEL: Record<Placement["kind"], string> = { tbill: "T-bill", fd: "Fixed deposit", ssb: "SSB", bond: "Bond", other: "Placement" };
 
-const days = (a: string, b: string) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);
 
 /** Interest accrued by the end of `day` (account currency cents). Matured placements have already booked it. */
 export function accruedOn(p: Pick<Placement, "start_date" | "maturity_date" | "principal" | "maturity_value" | "status">, day: string) {
   if (day < p.start_date) return 0;
   if (p.status === "matured" && day >= p.maturity_date) return 0;
-  const total = days(p.start_date, p.maturity_date);
-  const frac = total <= 0 ? 1 : Math.min(1, days(p.start_date, day) / total);
+  const total = daysBetween(p.start_date, p.maturity_date);
+  const frac = total <= 0 ? 1 : Math.min(1, daysBetween(p.start_date, day) / total);
   return Math.round((p.maturity_value - p.principal) * frac);
 }
 
@@ -246,14 +245,14 @@ export function listPlacements() {
     .all() as (Placement & { account_name: string; currency: string; from_name: string | null; payout_name: string | null })[];
   const t = today();
   return rows.map((p) => {
-    const term = Math.max(1, days(p.start_date, p.maturity_date));
+    const term = Math.max(1, daysBetween(p.start_date, p.maturity_date));
     const interest = p.maturity_value - p.principal;
     return {
       ...p,
       interest,
       accrued: p.status === "active" ? accruedOn(p, t) : interest,
       termDays: term,
-      daysLeft: p.status === "active" ? Math.max(0, days(t, p.maturity_date)) : 0,
+      daysLeft: p.status === "active" ? Math.max(0, daysBetween(t, p.maturity_date)) : 0,
       // Simple annualised yield on the amount paid — comparable across tenors.
       yield: p.principal ? (interest / p.principal) * (365 / term) : 0,
     };

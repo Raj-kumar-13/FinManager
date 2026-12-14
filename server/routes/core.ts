@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import { db, getSetting } from "../db.js";
 import { config } from "../config.js";
 import {
+  convert,
   fxHistory,
   replayTrades,
   accountValues,
@@ -18,7 +19,7 @@ import {
   isMonth,
   learnMerchant,
   LIQUID_TYPES,
-  localDate,
+  addDays,
   monthBounds,
   securitiesMap,
   shiftMonth,
@@ -76,11 +77,6 @@ function snapshotTotalsAt(date: string) {
   return { net, cash, invested };
 }
 
-function daysAgo(n: number) {
-  const d = new Date();
-  d.setDate(d.getDate() - n);
-  return localDate(d);
-}
 
 // ── Dashboard ─────────────────────────────────────────────────────────────
 core.get("/dashboard", (c) => {
@@ -89,7 +85,7 @@ core.get("/dashboard", (c) => {
   const prevMonth = shiftMonth(month, -1);
   const pb = monthBounds(prevMonth);
   const bs = balanceSheet();
-  const prev = snapshotTotalsAt(daysAgo(30));
+  const prev = snapshotTotalsAt(addDays(today(), -30));
   const cf = cashflow(start, end);
   // Month-to-date must be compared with the same point last month, not a full month.
   const t = today();
@@ -160,7 +156,7 @@ const ACCOUNT_TYPES = ["checking", "savings", "brokerage", "retirement", "cash",
 
 core.get("/accounts", (c) => {
   const accts = accountValues({ includeArchived: c.req.query("archived") === "1" });
-  const since = daysAgo(90);
+  const since = addDays(today(), -90);
   const hist = db.prepare("SELECT account_id, date, value FROM snapshots WHERE date >= ? ORDER BY date").all(since) as { account_id: number; date: string; value: number }[];
   const byAcc = new Map<number, number[]>();
   for (const h of hist) {
@@ -496,9 +492,8 @@ core.post("/transactions/:id/to-transfer", async (c) => {
   if (p.toAccountId === cur.account_id) throw new HttpError(400, "Pick a different account");
   const other = db.prepare("SELECT id, currency FROM accounts WHERE id = ?").get(p.toAccountId) as { id: number; currency: string } | undefined;
   if (!other) throw new HttpError(400, "Account not found");
-  // Same currency: mirror the amount. Different: use what the user says arrived, else today's FX.
-  const fx = fxRates();
-  const mirrored = other.currency === cur.currency ? Math.abs(cur.amount) : Math.round(Math.abs(toBase(cur.amount, cur.currency, fx)) / (fx[other.currency] ?? 1));
+  // Same currency: mirror the amount. Different: use what the user says arrived, else the rate of that day.
+  const mirrored = Math.abs(convert(cur.amount, cur.currency, other.currency, cur.date));
   const otherAmount = (p.toAmount ?? mirrored) * (cur.amount < 0 ? 1 : -1);
   const tid = crypto.randomUUID();
   db.transaction(() => {

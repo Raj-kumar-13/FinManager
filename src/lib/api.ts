@@ -29,6 +29,13 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
 export const post = <T = unknown>(path: string, json: unknown = {}) => api<T>(path, { method: "POST", json });
 export const patch = <T = unknown>(path: string, json: unknown) => api<T>(path, { method: "PATCH", json });
 export const put = <T = unknown>(path: string, json: unknown) => api<T>(path, { method: "PUT", json });
+/** POST a file (multipart) plus plain form fields. */
+export function upload<T = unknown>(path: string, file: File, fields: Record<string, string> = {}) {
+  const fd = new FormData();
+  fd.append("file", file);
+  for (const [k, v] of Object.entries(fields)) fd.append(k, v);
+  return api<T>(path, { method: "POST", body: fd });
+}
 export const del = <T = unknown>(path: string) => api<T>(path, { method: "DELETE" });
 
 // ── Types (mirror server responses) ───────────────────────────────────────

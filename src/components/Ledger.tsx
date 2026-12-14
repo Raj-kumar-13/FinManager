@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import * as Popover from "@radix-ui/react-popover";
 import { toast } from "sonner";
 import { ArrowLeftRight, ChevronDown, Plus, ReceiptText, Trash2 } from "lucide-react";
@@ -162,6 +163,7 @@ function CategoryPill({ t, categories }: { t: Transaction; categories: Category[
 }
 
 export function TxEditor({ tx, onClose }: { tx: Transaction; onClose: () => void }) {
+  const qc = useQueryClient();
   const accounts = useAccounts().data ?? [];
   const categories = useCategories().data ?? [];
   const [merchant, setMerchant] = useState(tx.merchant);
@@ -192,14 +194,14 @@ export function TxEditor({ tx, onClose }: { tx: Transaction; onClose: () => void
       toast.error((e as Error).message);
       return;
     }
-    window.dispatchEvent(new Event("fm:refresh"));
+    qc.invalidateQueries();
     onClose();
     toast(`Deleted ${tx.merchant || "transaction"}${r.deleted.length > 1 ? " (both sides of the transfer)" : ""}`, {
       action: {
         label: "Undo",
         onClick: () =>
           post("/transactions/restore", { rows: r.deleted })
-            .then(() => window.dispatchEvent(new Event("fm:refresh")))
+            .then(() => qc.invalidateQueries())
             .catch((e) => toast.error(`Couldn't undo: ${(e as Error).message}`)),
       },
     });

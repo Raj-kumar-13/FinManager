@@ -3,7 +3,6 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Toaster } from "sonner";
-import { TooltipProvider } from "@radix-ui/react-tooltip";
 import "@fontsource-variable/inter";
 import "@fontsource-variable/jetbrains-mono";
 import "./index.css";
@@ -41,13 +40,8 @@ function Protected() {
   const client = useQueryClient();
   useEffect(() => {
     const onUnauth = () => client.invalidateQueries({ queryKey: ["auth"] });
-    const onRefresh = () => client.invalidateQueries();
     window.addEventListener("fm:unauthorized", onUnauth);
-    window.addEventListener("fm:refresh", onRefresh);
-    return () => {
-      window.removeEventListener("fm:unauthorized", onUnauth);
-      window.removeEventListener("fm:refresh", onRefresh);
-    };
+    return () => window.removeEventListener("fm:unauthorized", onUnauth);
   }, [client]);
   if (auth.isLoading) return <FullPageSpinner />;
   // Offline with no cached auth status: let the shell render cached data.
@@ -67,28 +61,26 @@ createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <QueryClientProvider client={qc}>
       <UIProvider>
-        <TooltipProvider delayDuration={300}>
-          <BrowserRouter>
-            <Routes>
-              <Route path="/login" element={<Login />} />
-              <Route element={<Protected />}>
-                <Route index element={<Dashboard />} />
-                <Route path="cashflow" element={<Cashflow />} />
-                <Route path="portfolio" element={<Portfolio />} />
-                <Route path="networth" element={<NetWorth />} />
-                <Route path="inbox" element={<InboxPage />} />
-                <Route path="settings" element={<SettingsPage />} />
-                <Route path="*" element={<Navigate to="/" replace />} />
-              </Route>
-            </Routes>
-          </BrowserRouter>
-          <Toaster
-            position="bottom-center"
-            offset={88}
-            mobileOffset={88}
-            toastOptions={{ classNames: { toast: "!bg-surface !border-border-strong !text-fg !rounded-xl !shadow-2xl", description: "!text-muted", actionButton: "!bg-accent !text-white" } }}
-          />
-        </TooltipProvider>
+        <BrowserRouter>
+          <Routes>
+            <Route path="/login" element={<Login />} />
+            <Route element={<Protected />}>
+              <Route index element={<Dashboard />} />
+              <Route path="cashflow" element={<Cashflow />} />
+              <Route path="portfolio" element={<Portfolio />} />
+              <Route path="networth" element={<NetWorth />} />
+              <Route path="inbox" element={<InboxPage />} />
+              <Route path="settings" element={<SettingsPage />} />
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Route>
+          </Routes>
+        </BrowserRouter>
+        <Toaster
+          position="bottom-center"
+          offset={88}
+          mobileOffset={88}
+          toastOptions={{ classNames: { toast: "!bg-surface !border-border-strong !text-fg !rounded-xl !shadow-2xl", description: "!text-muted", actionButton: "!bg-accent !text-white" } }}
+        />
       </UIProvider>
     </QueryClientProvider>
   </StrictMode>,

@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { ArrowRight, Check } from "lucide-react";
 import { api, del, patch, post, type Account, type Trade, type Transaction } from "@/lib/api";
 import { useAccounts, useAction, useCategories } from "@/lib/queries";
 import { useUI } from "@/lib/store";
-import { ACCOUNT_TYPE_LABEL, addDays, localToday, money, parseMoneyInput, priceX as fmtPrice } from "@/lib/format";
+import { ACCOUNT_TYPE_LABEL, accountLabel, addDays, localToday, money, parseMoneyInput, priceX as fmtPrice } from "@/lib/format";
 import { Button, Field, Input, Modal, Segmented, Select, cx } from "./ui";
 import { CategoryPicker, categoryLabel } from "./CategoryPicker";
 import { CashbackHint } from "./CashbackHint";
@@ -88,6 +88,7 @@ function defaultAccount(accounts: Account[] | undefined, kind: "expense" | "inco
 }
 
 function TxForm({ kind, onDone, accountId: presetAccount, date: presetDate }: { kind: "expense" | "income"; onDone: () => void; accountId?: number; date?: string }) {
+  const qc = useQueryClient();
   const accounts = useAccounts().data;
   const allCategories = useCategories().data;
   const [amount, setAmount] = useState("");
@@ -144,7 +145,7 @@ function TxForm({ kind, onDone, accountId: presetAccount, date: presetDate }: { 
         label: "Undo",
         onClick: async () => {
           for (const id of r.ids) await del<{ deleted: Transaction[] }>(`/transactions/${id}`);
-          window.dispatchEvent(new Event("fm:refresh"));
+          qc.invalidateQueries();
         },
       },
     });
@@ -242,7 +243,6 @@ function TxForm({ kind, onDone, accountId: presetAccount, date: presetDate }: { 
 const OUTSIDE = -1;
 
 /** "DBS · Multiplier" — or just the name when there's no institution (never blank). */
-const accountLabel = (a: Account) => (a.institution?.trim() ? `${a.institution.trim()} · ${a.name}` : a.name);
 const TRANSFER_GROUPS: [string, string[]][] = [
   ["Bank & cash", ["checking", "savings", "cash"]],
   ["Credit cards", ["credit_card"]],

@@ -1,14 +1,10 @@
 import path from "node:path";
 import fs from "node:fs";
 
-// Minimal .env loader (avoids a dependency). Real env vars win.
-const envFile = path.resolve(process.cwd(), ".env");
-if (fs.existsSync(envFile)) {
-  for (const line of fs.readFileSync(envFile, "utf8").split(/\r?\n/)) {
-    const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/);
-    if (m && process.env[m[1]] === undefined) process.env[m[1]] = m[2].replace(/^["']|["']$/g, "");
-  }
-}
+// Load ./.env if present (Node built-in). Real env vars win.
+try {
+  process.loadEnvFile();
+} catch {}
 
 const env = process.env;
 const num = (v: string | undefined, d: number) => (v && !Number.isNaN(Number(v)) ? Number(v) : d);

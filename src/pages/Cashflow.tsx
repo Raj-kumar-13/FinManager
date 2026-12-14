@@ -7,7 +7,7 @@ import { useAccounts, useAnalytics, useCards, useCategories, useTransactions } f
 import { useAllCashback } from "@/components/CashbackPanel";
 import { useUI } from "@/lib/store";
 import { byYear, stackRow, stackSeries, sumCategories } from "@/lib/analytics";
-import { baseCurrency, localToday, monthLabel, money, ordinal, pct, shiftMonth } from "@/lib/format";
+import { MONTHS, addDays, baseCurrency, localToday, monthLabel, money, ordinal, pct, shiftMonth, shortDate } from "@/lib/format";
 import { Button, Card, CardHeader, Chip, DeltaBadge, Input, Modal, Money, Segmented, Skeleton, cx } from "@/components/ui";
 import { BalanceLine, IncomeSpendBars, StackedSpendBars } from "@/components/charts";
 import { SpendingBreakdown } from "@/components/SpendingBreakdown";
@@ -31,7 +31,6 @@ function CalendarView({ accountId }: { accountId?: number }) {
 type View = "transactions" | "calendar" | "monthly" | "yearly";
 type Filter = "all" | "expense" | "income" | "transfer" | "uncategorized" | "email" | "investing";
 
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const emptyMonth = (month: string): AnalyticsMonth => ({ month, income: 0, spent: 0, spend: {}, earn: {}, spendSub: {}, earnSub: {} });
 
 export default function Cashflow() {
@@ -160,7 +159,6 @@ function PeriodStats({ cur, prev, prevLabel, days }: { cur: AnalyticsMonth; prev
 const pad2 = (n: number) => String(n).padStart(2, "0");
 const daysIn = (m: string) => new Date(Number(m.slice(0, 4)), Number(m.slice(5, 7)), 0).getDate();
 const onDay = (m: string, d: number) => `${m}-${pad2(Math.min(d, daysIn(m)))}`;
-const shortDate = (d: string) => new Date(`${d}T12:00:00`).toLocaleDateString("en-SG", { day: "numeric", month: "short" });
 
 /**
  * Billing cycle for a card whose new cycle starts on `startDay` (7 → 7 Nov – 6 Dec): the cycle containing
@@ -175,7 +173,7 @@ function cycleFor(startDay: number, month: string, today: string) {
   const closeThis = onDay(m, closeDay);
   const to = ref <= closeThis ? closeThis : onDay(shiftMonth(m, 1), closeDay);
   const prevClose = onDay(shiftMonth(to.slice(0, 7), -1), closeDay);
-  const from = new Date(Date.parse(`${prevClose}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+  const from = addDays(prevClose, 1);
   return { from, to };
 }
 

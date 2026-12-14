@@ -1,6 +1,6 @@
 import { db, getSetting } from "../db.js";
 import { config } from "../config.js";
-import { findDuplicate, fxRates, guessCategory, learnMerchant, today } from "./ledger.js";
+import { convert, findDuplicate, guessCategory, learnMerchant, today } from "./ledger.js";
 import { parseEmail, type EmailInput } from "./parser.js";
 import { historyChanged } from "./history.js";
 
@@ -93,10 +93,10 @@ export function approveInboxItem(id: number, o: ApproveOverrides) {
     // unless a different amount was typed in by hand (the review screen sends the alert's amount back unchanged).
     let booked = amount;
     let note = o.note ?? "";
-    const typed = o.amount !== undefined && o.amount !== item.amount;
+    // Typed by hand now, or in a saved draft (the review card saves on blur, often just before Approve).
+    const typed = !!item.amount_edited || (o.amount !== undefined && o.amount !== item.amount);
     if (!typed && item.currency && item.currency !== acct.currency) {
-      const fx = fxRates();
-      booked = Math.round((amount * (fx[item.currency] ?? 1)) / (fx[acct.currency] ?? 1));
+      booked = convert(amount, item.currency, acct.currency, item.date ?? today());
       note ||= `${item.currency} ${(Math.abs(amount) / 100).toFixed(2)} at today's rate`;
     }
     // Money in on a card, or under a spending category, is a refund (reduces spending), not income.
@@ -130,8 +130,12 @@ export function undoInboxItem(id: number) {
     if (item.status === "pending") return;
     // The ledger entry was deleted separately — re-queuing would risk a double booking.
     if (item.status === "approved" && !item.transaction_id) throw new HttpError(409, "Its transaction was already deleted from the ledger");
-    const tx = item.transaction_id ? (db.prepare("SELECT date FROM transactions WHERE id = ?").get(item.transaction_id) as { date: string } | undefined) : undefined;
-    if (item.transaction_id) db.prepare("DELETE FROM transactions WHERE id = ?").run(item.transaction_id);
+    const tx = item.transaction_id
+      ? (db.prepare("SELECT date, transfer_id FROM transactions WHERE id = ?").get(item.transaction_id) as { date: string; transfer_id: string | null } | undefined)
+      : undefined;
+    // Turned into a transfer since: both legs go, or the other account keeps money that never moved.
+    if (tx?.transfer_id) db.prepare("DELETE FROM transactions WHERE transfer_id = ?").run(tx.transfer_id);
+    else if (item.transaction_id) db.prepare("DELETE FROM transactions WHERE id = ?").run(item.transaction_id);
     db.prepare("UPDATE inbox_items SET status = 'pending', transaction_id = NULL WHERE id = ?").run(id);
     return tx?.date ?? null;
   })();

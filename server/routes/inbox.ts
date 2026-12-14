@@ -50,6 +50,9 @@ inbox.patch("/inbox/:id", async (c) => {
   const id = idParam(c);
   const p = await body(c, approveSchema);
   const map: Record<string, unknown> = { date: p.date, merchant: p.merchant, amount: p.amount, account_id: p.accountId, category_id: p.categoryId };
+  // A draft with a different amount marks it as typed by hand, so approving doesn't convert it a second time.
+  const cur = db.prepare("SELECT amount FROM inbox_items WHERE id = ?").get(id) as { amount: number | null } | undefined;
+  if (p.amount !== undefined && cur && p.amount !== cur.amount) map.amount_edited = 1;
   const keys = Object.keys(map).filter((k) => map[k] !== undefined);
   if (keys.length) db.prepare(`UPDATE inbox_items SET ${keys.map((k) => `${k} = @${k}`).join(", ")} WHERE id = @id AND status = 'pending'`).run({ ...Object.fromEntries(keys.map((k) => [k, map[k]])), id });
   return c.json({ ok: true });

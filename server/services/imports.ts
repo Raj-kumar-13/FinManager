@@ -4,6 +4,7 @@ import { ollamaJSON } from "./ollama.js";
 import { parseAmountToCents, parseLooseDate } from "./parser.js";
 import { createInboxItem } from "./inbox.js";
 import { findDuplicate } from "./ledger.js";
+import { num } from "./fileImports/common.js";
 import { HttpError } from "./inbox.js";
 
 // ── CSV ───────────────────────────────────────────────────────────────────
@@ -65,7 +66,7 @@ export function importCsv(text: string, accountId: number) {
       if (cols.amount >= 0 && r[cols.amount]?.trim()) {
         const raw = r[cols.amount].trim();
         const v = parseAmountToCents(raw);
-        const negative = /^-|^\(|-$|\bDR\b/i.test(raw);
+        const negative = (num(raw) ?? 0) < 0;
         // Credit-card exports usually list purchases as positive numbers.
         cents = v == null ? null : acct.type === "credit_card" ? (negative ? v : -v) : negative ? -v : v;
       } else {

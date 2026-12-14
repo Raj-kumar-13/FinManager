@@ -13,9 +13,10 @@ const { db } = await import("./db.js");
 const { core } = await import("./routes/core.js");
 const { portfolio } = await import("./routes/portfolio.js");
 const { system } = await import("./routes/system.js");
-const { approveInboxItem } = await import("./services/inbox.js");
-const { cashflow, accountValues, computeHoldings, today } = await import("./services/ledger.js");
-const { historyChanged } = await import("./services/history.js");
+const { inbox } = await import("./routes/inbox.js");
+const { approveInboxItem, undoInboxItem } = await import("./services/inbox.js");
+const { cashflow, accountValues, computeHoldings, today, convert } = await import("./services/ledger.js");
+const { historyChanged, rebuildHistoryFromMarket } = await import("./services/history.js");
 const { parseLooseDate, parseEmail } = await import("./services/parser.js");
 const { bookCpf, saveCpfSettings, contributionFromTakeHome, cpfShares } = await import("./services/cpf.js");
 
@@ -50,9 +51,9 @@ describe("1. reconciling with a past date", () => {
 describe("2. approving a foreign-currency alert", () => {
   it("converts even when the review screen sends the alert's amount back unchanged", () => {
     const card = acct("mf-card", "credit_card");
-    const item = Number(db.prepare("INSERT INTO inbox_items(source, merchant, amount, currency, account_id, date) VALUES ('email', 'Shop', -10000, 'USD', ?, '2026-11-02')").run(card).lastInsertRowid);
+    const item = Number(db.prepare("INSERT INTO inbox_items(source, merchant, amount, currency, account_id, date) VALUES ('email', 'Shop', -10000, 'USD', ?, '2034-08-05')").run(card).lastInsertRowid);
     const txId = approveInboxItem(item, { amount: -10000, accountId: card });
-    expect((db.prepare("SELECT amount FROM transactions WHERE id = ?").get(txId) as { amount: number }).amount).toBe(-14000);
+    expect((db.prepare("SELECT amount FROM transactions WHERE id = ?").get(txId) as { amount: number }).amount).toBe(-13000); // at that day's rate (1.30)
   });
   it("keeps a different amount typed by hand as it is", () => {
     const card = acct("mf-card2", "credit_card");
@@ -161,5 +162,58 @@ describe("CSV export", () => {
     const csv = await (await system.request("/export/transactions.csv")).text();
     expect(csv).toContain(`"'=HYPERLINK(""http://x"")"`);
     expect(csv).toMatch(/,-1(\.0+)?,/); // numbers untouched
+  });
+});
+
+// ── Second review (Devin pr-review standard) ─────────────────────────────
+describe("review: inbox", () => {
+  const foreignItem = (account: number) =>
+    Number(db.prepare("INSERT INTO inbox_items(source, merchant, amount, currency, account_id, date) VALUES ('email', 'Shop', -10000, 'USD', ?, '2034-08-05')").run(account).lastInsertRowid);
+
+  it("an amount edited in a saved draft isn't converted again on approve", async () => {
+    const card = acct("rv-draft", "credit_card");
+    const item = foreignItem(card);
+    await inbox.request(`/inbox/${item}`, json({ amount: -14000 }, "PATCH")); // draft saved on blur, before Approve
+    const txId = approveInboxItem(item, { amount: -14000, accountId: card });
+    expect((db.prepare("SELECT amount FROM transactions WHERE id = ?").get(txId) as { amount: number }).amount).toBe(-14000);
+  });
+
+  it("undo removes both legs once the approved row became a transfer", async () => {
+    const bank = acct("rv-undo-bank");
+    const tbills = acct("rv-undo-tbills", "fixed_income");
+    const item = Number(db.prepare("INSERT INTO inbox_items(source, merchant, amount, currency, account_id, date) VALUES ('email', 'T-bill', -2000000, 'SGD', ?, '2034-08-06')").run(bank).lastInsertRowid);
+    const txId = approveInboxItem(item, { accountId: bank });
+    await core.request(`/transactions/${txId}/to-transfer`, json({ toAccountId: tbills }));
+    undoInboxItem(item);
+    expect(db.prepare("SELECT COUNT(*) n FROM transactions WHERE account_id IN (?, ?)").get(bank, tbills)).toEqual({ n: 0 });
+  });
+});
+
+describe("review: history rebuilds", () => {
+  it("a rebuild asked for while one runs triggers one more pass", async () => {
+    const fetchMock = vi.fn(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+      throw new Error("offline");
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      await rebuildHistoryFromMarket();
+      const one = fetchMock.mock.calls.length; // fetches per pass
+      fetchMock.mockClear();
+      const a = rebuildHistoryFromMarket();
+      const b = rebuildHistoryFromMarket(); // e.g. a second import right after the first
+      await Promise.all([a, b]);
+      expect(fetchMock.mock.calls.length).toBe(one * 2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("review: imports use the rate of the row's day", () => {
+  it("convert() takes the day's rate", () => {
+    expect(convert(100_00, "USD", "SGD", "2034-07-02")).toBe(130_00);
+    expect(convert(130_00, "SGD", "USD", "2034-07-02")).toBe(100_00);
+    expect(convert(500, "SGD", "SGD", "2034-07-02")).toBe(500);
   });
 });

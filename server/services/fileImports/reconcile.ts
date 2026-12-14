@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { db } from "../../db.js";
 import { HttpError } from "../inbox.js";
-import { fxRates, guessCategory, learnMerchant, normalizeMerchant } from "../ledger.js";
+import { convert, guessCategory, learnMerchant, normalizeMerchant } from "../ledger.js";
 import { scheduleRebuild } from "../history.js";
 import { takeSnapshot } from "../snapshots.js";
 import { bestNameMatch, createBatch, edited, finishBatch, isSkipped, joinTransfer, recordSkips, skippedIds, transferCandidates, type Overrides, type Relinked, type TransferCandidate } from "./common.js";
@@ -333,8 +333,7 @@ export function commitStatement(stmt: Statement, filename: string, d: StatementD
             result.linked++;
           } else {
             tid = crypto.randomUUID();
-            const fx = fxRates();
-            const otherAmount = other.currency === p.account.currency ? -r.amount : Math.round((-r.amount * (fx[p.account.currency] ?? 1)) / (fx[other.currency] ?? 1));
+            const otherAmount = convert(-r.amount, p.account.currency, other.currency, r.date);
             insert.run(r.date, other.id, otherAmount, null, `${r.amount < 0 ? "From" : "To"} ${p.account.name}`, "", "transfer", tid, batch, null);
           }
         }

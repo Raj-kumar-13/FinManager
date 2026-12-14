@@ -3,6 +3,7 @@ import * as XLSX from "xlsx";
 import { db } from "../../db.js";
 import { HttpError } from "../inbox.js";
 import { parseCsv } from "../imports.js";
+import { MONTH_NUM, pad2 } from "../ledger.js";
 
 /** A spreadsheet cell as read from CSV (string) or Excel (string | number | boolean). */
 export type Cell = string | number | boolean | null | undefined;
@@ -69,8 +70,6 @@ export function num(c: Cell): number | null {
 export const toCents = (n: number) => Math.round(n * 100);
 
 // ── Dates ─────────────────────────────────────────────────────────────────
-const MONTHS: Record<string, number> = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
-const pad = (n: number) => String(n).padStart(2, "0");
 const valid = (y: number, m: number, d: number) => y > 1970 && y < 2200 && m >= 1 && m <= 12 && d >= 1 && d <= 31;
 
 export type DayOrder = "dmy" | "mdy";
@@ -97,8 +96,8 @@ export function parseDateTime(c: Cell, order: DayOrder = "dmy"): { date: string;
     if (c < 1 || c > 100000) return null;
     const d = XLSX.SSF.parse_date_code(c);
     if (!d || !valid(d.y, d.m, d.d)) return null;
-    const time = d.H || d.M || d.S ? `${pad(d.H)}:${pad(d.M)}:${pad(Math.floor(d.S))}` : "";
-    return { date: `${d.y}-${pad(d.m)}-${pad(d.d)}`, time };
+    const time = d.H || d.M || d.S ? `${pad2(d.H)}:${pad2(d.M)}:${pad2(Math.floor(d.S))}` : "";
+    return { date: `${d.y}-${pad2(d.m)}-${pad2(d.d)}`, time };
   }
   const s = str(c);
   const tm = s.match(/(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)?/i);
@@ -106,7 +105,7 @@ export function parseDateTime(c: Cell, order: DayOrder = "dmy"): { date: string;
   if (tm) {
     let h = +tm[1];
     if (tm[4]) h = (h % 12) + (/pm/i.test(tm[4]) ? 12 : 0);
-    time = `${pad(h)}:${tm[2]}:${tm[3] ?? "00"}`;
+    time = `${pad2(h)}:${tm[2]}:${tm[3] ?? "00"}`;
   }
   let m: RegExpMatchArray | null;
   let y = 0,
@@ -120,11 +119,11 @@ export function parseDateTime(c: Cell, order: DayOrder = "dmy"): { date: string;
       b = +m[2];
     const dayFirst = a > 12 ? true : b > 12 ? false : order === "dmy";
     [y, mo, d] = dayFirst ? [yy, b, a] : [yy, a, b];
-  } else if ((m = s.match(/(\d{1,2})\s+([A-Za-z]{3})[a-z]*\.?,?\s+(\d{4})/)) && MONTHS[m[2].toLowerCase()]) [y, mo, d] = [+m[3], MONTHS[m[2].toLowerCase()], +m[1]];
-  else if ((m = s.match(/([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s+(\d{4})/)) && MONTHS[m[1].toLowerCase()]) [y, mo, d] = [+m[3], MONTHS[m[1].toLowerCase()], +m[2]];
+  } else if ((m = s.match(/(\d{1,2})\s+([A-Za-z]{3})[a-z]*\.?,?\s+(\d{4})/)) && MONTH_NUM[m[2].toLowerCase()]) [y, mo, d] = [+m[3], MONTH_NUM[m[2].toLowerCase()], +m[1]];
+  else if ((m = s.match(/([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s+(\d{4})/)) && MONTH_NUM[m[1].toLowerCase()]) [y, mo, d] = [+m[3], MONTH_NUM[m[1].toLowerCase()], +m[2]];
   else return null;
   if (!valid(y, mo, d)) return null;
-  return { date: `${y}-${pad(mo)}-${pad(d)}`, time };
+  return { date: `${y}-${pad2(mo)}-${pad2(d)}`, time };
 }
 
 /** Index of the first header matching any pattern (headers already lower-cased). */

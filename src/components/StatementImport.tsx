@@ -1,20 +1,14 @@
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { ArrowRight, ChevronDown, CircleCheck, FileText, TriangleAlert } from "lucide-react";
-import { api, type Account, type Category } from "@/lib/api";
+import { upload, type Account, type Category } from "@/lib/api";
 import type { StatementCommitResult, StatementPreview, StatementPreviewResponse } from "@/lib/importTypes";
 import { useAccounts, useAction, useCategories } from "@/lib/queries";
-import { shortDate } from "@/lib/format";
+import { orderedCats } from "./CategoryPicker";
+import { accountLabel, shortDate } from "@/lib/format";
 import { Badge, Button, Card, CardHeader, Field, Input, Money, Select, cx } from "./ui";
 
-function send<T>(path: string, file: File, fields: Record<string, string>) {
-  const fd = new FormData();
-  fd.append("file", file);
-  for (const [k, v] of Object.entries(fields)) fd.append(k, v);
-  return api<T>(path, { method: "POST", body: fd });
-}
-
-export const previewStatement = (file: File, fields: Record<string, string> = {}) => send<StatementPreviewResponse>("/import/statement/preview", file, fields);
+export const previewStatement = (file: File, fields: Record<string, string> = {}) => upload<StatementPreviewResponse>("/import/statement/preview", file, fields);
 
 const FORMAT_LABEL: Record<StatementPreview["format"], string> = { "uob-card": "credit card statement", "uob-bank": "account statement" };
 const period = (p: { from: string; to: string }) => `${shortDate(p.from)} – ${shortDate(p.to)} ${p.to.slice(0, 4)}`;
@@ -51,13 +45,11 @@ function ChoiceSelect({
     >
       <option value="c:none">Uncategorised</option>
       {kinds.map((k) => {
-        const list = categories.filter((c) => c.kind === k);
-        const tops = list.filter((c) => c.parent_id == null || !list.some((x) => x.id === c.parent_id));
         return (
           <optgroup key={k} label={k === "expense" ? "Spending" : "Income"}>
-            {tops.flatMap((t) => [t, ...list.filter((c) => c.parent_id === t.id)]).map((c) => (
+            {orderedCats(categories, k).map(({ c, sub }) => (
               <option key={c.id} value={`c:${c.id}`}>
-                {c.parent_id != null && tops.every((t) => t.id !== c.id) ? `\u00a0\u00a0↳ ${c.name}` : c.name}
+                {sub ? `\u00a0\u00a0↳ ${c.name}` : c.name}
               </option>
             ))}
           </optgroup>
@@ -66,8 +58,7 @@ function ChoiceSelect({
       <optgroup label={row.amount < 0 ? "Transfer to" : "Transfer from"}>
         {accounts.map((a) => (
           <option key={a.id} value={`t:${a.id}`}>
-            ↔ {a.institution ? `${a.institution} · ` : ""}
-            {a.name}
+            ↔ {accountLabel(a)}
             {row.transfer?.accountId === a.id ? " (matched)" : ""}
           </option>
         ))}
@@ -161,7 +152,7 @@ export function StatementReconcile({ file, initial, onDone }: { file: File; init
 
   const commit = useAction(
     () =>
-      send<StatementCommitResult>("/import/statement/commit", file, {
+      upload<StatementCommitResult>("/import/statement/commit", file, {
         decisions: JSON.stringify({
           accountId: p.accountId,
           section: p.section,
@@ -209,8 +200,7 @@ export function StatementReconcile({ file, initial, onDone }: { file: File; init
               {!p.accountId && <option value="">Choose account…</option>}
               {accounts.map((a) => (
                 <option key={a.id} value={a.id}>
-                  {a.institution ? `${a.institution} · ` : ""}
-                  {a.name}
+                  {accountLabel(a)}
                 </option>
               ))}
             </Select>

@@ -16,6 +16,13 @@ export function categoryTree(categories: Category[], kind?: "expense" | "income"
     .sort((a, b) => b.total - a.total);
 }
 
+/** One kind's categories in stored order, each top-level followed by its subcategories (for plain <select>s). */
+export function orderedCats(categories: Category[], kind: string) {
+  const list = categories.filter((c) => c.kind === kind);
+  const tops = list.filter((c) => c.parent_id == null || !list.some((p) => p.id === c.parent_id));
+  return tops.flatMap((t) => [{ c: t, sub: false }, ...list.filter((c) => c.parent_id === t.id).map((c) => ({ c, sub: true }))]);
+}
+
 /** "Travel › Flights" for a subcategory, "Travel" for a top-level one. */
 export function categoryLabel(categories: Category[], id: number | null | undefined) {
   const c = categories.find((x) => x.id === id);
